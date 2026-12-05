@@ -18,6 +18,7 @@ import {
 } from "../../lib/ipc";
 import {
   DEFAULT_SETTINGS,
+  PROVIDER_LABELS,
   SOURCE_LANGUAGE_LABELS,
   TARGET_LANGUAGE_LABELS,
   TONE_LABELS,
@@ -119,10 +120,19 @@ function formatAcceleratorFromKeyEvent(
   return parts.join("+");
 }
 
-function getKeyStatusBadge(status: KeyStatus | null): {
+function getKeyStatusBadge(
+  status: KeyStatus | null,
+  activeProvider: ProviderKind
+): {
   label: string;
   toneClass: string;
 } {
+  if (activeProvider === "GoogleFree" || status?.source === "builtin") {
+    return {
+      label: "Built-in Free — Không cần API Key",
+      toneClass: "status-ok",
+    };
+  }
   if (!status || !status.hasKey || status.source === "none") {
     return { label: "Not Configured", toneClass: "status-none" };
   }
@@ -446,7 +456,8 @@ export function SettingsWindow() {
     }
   };
 
-  const keyBadge = getKeyStatusBadge(keyStatus);
+  const keyBadge = getKeyStatusBadge(keyStatus, settings.activeProvider);
+  const isGoogleFree = settings.activeProvider === "GoogleFree";
 
   return (
     <div className="settings-window">
@@ -517,11 +528,26 @@ export function SettingsWindow() {
           <section className="settings-section" aria-label="Provider & API Keys">
             <h2 className="section-heading">Translation Provider</h2>
             <p className="section-desc">
-              Choose between Google Gemini or an OpenAI-compatible endpoint
-              (OpenAI, LiteLLM, vLLM, or local Ollama).
+              Choose built-in free Google Translate (no key needed) or
+              tone-aware AI providers (Google Gemini / OpenAI-compatible).
             </p>
 
-            <div className="provider-cards" role="radiogroup" aria-label="Active provider">
+            <div className="provider-cards provider-cards-3" role="radiogroup" aria-label="Active provider">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={settings.activeProvider === "GoogleFree"}
+                className={`provider-card ${settings.activeProvider === "GoogleFree" ? "is-selected" : ""}`}
+                onClick={() => handleProviderSelect("GoogleFree")}
+              >
+                <span className="provider-card-title">
+                  {PROVIDER_LABELS.GoogleFree}
+                </span>
+                <span className="provider-card-sub">
+                  Nhanh, miễn phí, không cần API Key
+                </span>
+              </button>
+
               <button
                 type="button"
                 role="radio"
@@ -529,7 +555,9 @@ export function SettingsWindow() {
                 className={`provider-card ${settings.activeProvider === "Gemini" ? "is-selected" : ""}`}
                 onClick={() => handleProviderSelect("Gemini")}
               >
-                <span className="provider-card-title">Google Gemini</span>
+                <span className="provider-card-title">
+                  {PROVIDER_LABELS.Gemini}
+                </span>
                 <span className="provider-card-sub">
                   Fast REST API · gemini-2.5-flash
                 </span>
@@ -542,14 +570,21 @@ export function SettingsWindow() {
                 className={`provider-card ${settings.activeProvider === "OpenAiCompat" ? "is-selected" : ""}`}
                 onClick={() => handleProviderSelect("OpenAiCompat")}
               >
-                <span className="provider-card-title">OpenAI-Compatible</span>
+                <span className="provider-card-title">
+                  {PROVIDER_LABELS.OpenAiCompat}
+                </span>
                 <span className="provider-card-sub">
                   Cloud, Corporate Gateway, or Local Ollama
                 </span>
               </button>
             </div>
 
-            {settings.activeProvider === "Gemini" ? (
+            {isGoogleFree ? (
+              <div className="provider-builtin-note">
+                Dịch trực tiếp qua Google Translate miễn phí — không cần nhập API
+                Key. Bấm <strong>Test Connection</strong> để kiểm tra kết nối ngay.
+              </div>
+            ) : settings.activeProvider === "Gemini" ? (
               <div className="form-grid">
                 <label className="form-field">
                   <span className="field-label">Gemini Model</span>
@@ -653,8 +688,9 @@ export function SettingsWindow() {
               <div>
                 <h3 className="subsection-heading">API Key</h3>
                 <p className="field-hint">
-                  Stored securely in your OS Keychain. Raw keys are never sent
-                  back to the UI or written to settings.json.
+                  {isGoogleFree
+                    ? "Google Translate (Free) works out of the box without any API key."
+                    : "Stored securely in your OS Keychain. Raw keys are never sent back to the UI or written to settings.json."}
                 </p>
               </div>
               <span className={`status-pill ${keyBadge.toneClass}`}>
@@ -662,37 +698,39 @@ export function SettingsWindow() {
               </span>
             </div>
 
-            <div className="key-input-row">
-              <input
-                type="password"
-                aria-label="API key"
-                className="text-input"
-                value={apiKeyInput}
-                onChange={(e) => setApiKeyInput(e.target.value)}
-                placeholder="Enter API key..."
-                autoComplete="off"
-              />
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={isSavingKey}
-                onClick={() => {
-                  void handleSaveApiKey();
-                }}
-              >
-                Save Key
-              </button>
-              <button
-                type="button"
-                className="btn-danger"
-                disabled={isSavingKey || !keyStatus?.hasKey}
-                onClick={() => {
-                  void handleDeleteApiKey();
-                }}
-              >
-                Remove Key
-              </button>
-            </div>
+            {!isGoogleFree && (
+              <div className="key-input-row">
+                <input
+                  type="password"
+                  aria-label="API key"
+                  className="text-input"
+                  value={apiKeyInput}
+                  onChange={(e) => setApiKeyInput(e.target.value)}
+                  placeholder="Enter API key..."
+                  autoComplete="off"
+                />
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={isSavingKey}
+                  onClick={() => {
+                    void handleSaveApiKey();
+                  }}
+                >
+                  Save Key
+                </button>
+                <button
+                  type="button"
+                  className="btn-danger"
+                  disabled={isSavingKey || !keyStatus?.hasKey}
+                  onClick={() => {
+                    void handleDeleteApiKey();
+                  }}
+                >
+                  Remove Key
+                </button>
+              </div>
+            )}
           </section>
         )}
 
@@ -705,6 +743,32 @@ export function SettingsWindow() {
             </p>
 
             <div className="form-grid">
+              <label className="toggle-row toggle-row-highlight">
+                <div>
+                  <span className="field-label">
+                    Chế độ hoạt động (ON / OFF Input Mode)
+                  </span>
+                  <span className="field-hint">
+                    <strong>ON:</strong> Tự bắt ký tự khi gõ vào bất kỳ input
+                    field nào, hiện Box Dịch và bấm <code>Enter</code> để tự
+                    điền kết quả.{" "}
+                    <strong>OFF:</strong> Không tự bắt bàn phím; thao tác trực
+                    tiếp trên cửa sổ QuickTranslate và Copy vào ô cần nhập.
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  aria-label="ON / OFF Input Mode"
+                  checked={settings.autoInterceptEnabled}
+                  onChange={(e) =>
+                    setSettings((prev) => ({
+                      ...prev,
+                      autoInterceptEnabled: e.target.checked,
+                    }))
+                  }
+                />
+              </label>
+
               <div className="form-field">
                 <span className="field-label">Global Hotkey</span>
                 <div className="hotkey-row">

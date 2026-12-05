@@ -11,6 +11,7 @@ import {
   type KeyStatus,
   type OsPermissionStatus,
   type ProviderKind,
+  type SessionOpenedPayload,
   type TranslatePreviewRequest,
   type TranslateResult,
   type WindowPosition,
@@ -58,6 +59,7 @@ export function getWindowLabel(): AppWindowLabel {
 // Browser/dev fallback state when running outside Tauri runtime (e.g., `npm run dev` in Chrome)
 let mockSettings: AppSettings = { ...DEFAULT_SETTINGS };
 const mockKeys: Record<ProviderKind, boolean> = {
+  GoogleFree: true,
   Gemini: false,
   OpenAiCompat: false,
 };
@@ -82,8 +84,23 @@ export async function saveSettings(settings: AppSettings): Promise<AppSettings> 
   return invoke<AppSettings>("save_settings", { settings });
 }
 
+export async function setAutoIntercept(enabled: boolean): Promise<AppSettings> {
+  if (!isTauriRuntime()) {
+    mockSettings = { ...mockSettings, autoInterceptEnabled: enabled };
+    return { ...mockSettings };
+  }
+  return invoke<AppSettings>("set_auto_intercept", { enabled });
+}
+
 export async function getKeyStatus(provider: ProviderKind): Promise<KeyStatus> {
   if (!isTauriRuntime()) {
+    if (provider === "GoogleFree") {
+      return {
+        provider: "GoogleFree",
+        hasKey: true,
+        source: "builtin",
+      };
+    }
     return {
       provider,
       hasKey: mockKeys[provider],
@@ -131,13 +148,16 @@ export async function testProviderConnection(
         message: "No API key configured for Gemini.",
       } satisfies IpcErrorPayload;
     }
+    const model =
+      provider === "GoogleFree"
+        ? "google-translate-free"
+        : provider === "Gemini"
+          ? mockSettings.gemini.model
+          : mockSettings.openaiCompat.model;
     return {
       translatedText: "Hello",
       provider,
-      model:
-        provider === "Gemini"
-          ? mockSettings.gemini.model
-          : mockSettings.openaiCompat.model,
+      model,
       latencyMs: 120,
     };
   }
@@ -148,13 +168,16 @@ export async function translatePreview(
   req: TranslatePreviewRequest
 ): Promise<TranslateResult> {
   if (!isTauriRuntime()) {
+    const model =
+      mockSettings.activeProvider === "GoogleFree"
+        ? "google-translate-free"
+        : mockSettings.activeProvider === "Gemini"
+          ? mockSettings.gemini.model
+          : mockSettings.openaiCompat.model;
     return {
       translatedText: `[${req.targetLang}/${req.tone}] ${req.text}`,
       provider: mockSettings.activeProvider,
-      model:
-        mockSettings.activeProvider === "Gemini"
-          ? mockSettings.gemini.model
-          : mockSettings.openaiCompat.model,
+      model,
       latencyMs: 85,
     };
   }
@@ -289,12 +312,31 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
 }
 
 export async function onSessionOpened(
-  handler: (settings: AppSettings) => void
+  handler: (payload: SessionOpenedPayload) => void
 ): Promise<UnlistenFn> {
   if (!isTauriRuntime()) {
     return () => {};
   }
-  return listen<AppSettings>("qt://session-opened", (event) => {
+  return listen<SessionOpenedPayload | AppSettings>(
+    "qt://session-opened",
+    (event) => {
+      const raw = event.payload;
+      const normalized: SessionOpenedPayload =
+        raw && typeof raw === "object" && "settings" in raw
+          ? raw
+          : { settings: raw as AppSettings, initialText: "" };
+      handler(normalized);
+    }
+  );
+}
+
+export async function onAppendCapturedText(
+  handler: (chunk: string) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<string>("qt://append-captured-text", (event) => {
     handler(event.payload);
   });
 }

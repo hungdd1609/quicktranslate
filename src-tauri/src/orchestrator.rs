@@ -13,10 +13,11 @@ use crate::clipboard_guard::{
 };
 use crate::config::{
     AppSettings, CommitOutcome, CommitRequest, HistoryItem, HistoryStore, KeyStatus,
-    ProviderKind, SettingsRepository, SourceLanguage, TargetLanguage, Tone, TranslatePreviewRequest,
-    TranslateResult, WindowPosition,
+    ProviderKind, SessionOpenedPayload, SettingsRepository, SourceLanguage, TargetLanguage, Tone,
+    TranslatePreviewRequest, TranslateResult, WindowPosition,
 };
 use crate::error::AppError;
+use crate::input_watcher::InputWatcherState;
 use crate::os_focus::{self, TargetWindowHandle};
 use crate::secrets::SecretManager;
 use crate::telemetry::SecretText;
@@ -28,6 +29,7 @@ use crate::tray::{self, TrayMenuHandles};
 pub const EVENT_SESSION_OPENED: &str = "qt://session-opened";
 pub const EVENT_SETTINGS_CHANGED: &str = "qt://settings-changed";
 pub const EVENT_OPEN_SETTINGS_TAB: &str = "qt://open-settings-tab";
+pub const EVENT_APPEND_CAPTURED_TEXT: &str = "qt://append-captured-text";
 
 pub struct AppState {
     pub settings_repo: SettingsRepository,
@@ -38,6 +40,7 @@ pub struct AppState {
     pub target_window: Mutex<Option<TargetWindowHandle>>,
     pub active_hotkey: Mutex<Option<String>>,
     pub tray_handles: Mutex<Option<TrayMenuHandles>>,
+    pub input_watcher: Arc<InputWatcherState>,
     pub http_client: reqwest::Client,
 }
 
@@ -53,6 +56,7 @@ impl AppState {
         });
 
         let http_client = build_http_client(false, true)?;
+        let input_watcher = InputWatcherState::new(loaded_settings.auto_intercept_enabled);
 
         Ok(Self {
             settings_repo,
@@ -63,6 +67,7 @@ impl AppState {
             target_window: Mutex::new(None),
             active_hotkey: Mutex::new(None),
             tray_handles: Mutex::new(None),
+            input_watcher,
             http_client,
         })
     }
@@ -197,18 +202,48 @@ pub fn show_floating_bar(app: &AppHandle, capture_target: bool) {
 
     if let Some(window) = app.get_webview_window("floating-bar") {
         os_focus::configure_floating_panel(&window);
-        position_floating_bar(app, &window, settings.floating_bar_position);
-        let _ = window.show();
-        let _ = window.set_focus();
+        position_floating_bar(app, &window, settings.floating_bar_position, None);
+        os_focus::activate_own_window(&window);
     }
 
-    let _ = app.emit(EVENT_SESSION_OPENED, &settings);
+    state.input_watcher.set_bar_visible(true);
+    let payload = SessionOpenedPayload {
+        settings,
+        initial_text: String::new(),
+    };
+    let _ = app.emit(EVENT_SESSION_OPENED, &payload);
+}
+
+pub fn open_from_input_intercept(
+    app: &AppHandle,
+    initial_text: String,
+    cursor_point: Option<(f64, f64)>,
+) {
+    let state = app.state::<AppState>();
+    let target = os_focus::capture_target_window();
+    state.set_target_window(target);
+
+    let settings = state.current_settings().unwrap_or_default();
+
+    if let Some(window) = app.get_webview_window("floating-bar") {
+        os_focus::configure_floating_panel(&window);
+        position_floating_bar(app, &window, settings.floating_bar_position, cursor_point);
+        os_focus::activate_own_window(&window);
+    }
+
+    state.input_watcher.set_bar_visible(true);
+    let payload = SessionOpenedPayload {
+        settings,
+        initial_text,
+    };
+    let _ = app.emit(EVENT_SESSION_OPENED, &payload);
 }
 
 fn position_floating_bar(
     app: &AppHandle,
     window: &tauri::WebviewWindow,
     saved_position: Option<WindowPosition>,
+    cursor_point: Option<(f64, f64)>,
 ) {
     let monitors = window.available_monitors().unwrap_or_default();
 
@@ -224,6 +259,53 @@ fn position_floating_bar(
 
         if is_on_screen || monitors.is_empty() {
             let _ = window.set_position(PhysicalPosition::new(pos.x, pos.y));
+            return;
+        }
+    }
+
+    if let Some((cx, cy)) = cursor_point {
+        let matched_monitor = monitors
+            .iter()
+            .find(|m| {
+                let p = m.position();
+                let s = m.size();
+                let scale = m.scale_factor();
+                let px = cx * scale;
+                let py = cy * scale;
+                px >= p.x as f64
+                    && px < (p.x + s.width as i32) as f64
+                    && py >= p.y as f64
+                    && py < (p.y + s.height as i32) as f64
+            })
+            .cloned()
+            .or_else(|| window.current_monitor().ok().flatten())
+            .or_else(|| app.primary_monitor().ok().flatten());
+
+        if let Some(monitor) = matched_monitor {
+            let m_pos = monitor.position();
+            let m_size = monitor.size();
+            let scale = monitor.scale_factor();
+            let win_size = window.outer_size().unwrap_or(tauri::PhysicalSize::new(
+                (620.0 * scale) as u32,
+                (230.0 * scale) as u32,
+            ));
+
+            let cursor_phys_x = (cx * scale) as i32;
+            let cursor_phys_y = (cy * scale) as i32;
+            let min_x = m_pos.x + 12;
+            let max_x = (m_pos.x + m_size.width as i32 - win_size.width as i32 - 12).max(min_x);
+            let min_y = m_pos.y + 24;
+            let max_y = (m_pos.y + m_size.height as i32 - win_size.height as i32 - 12).max(min_y);
+
+            let desired_x = (cursor_phys_x - (win_size.width as i32 / 2)).clamp(min_x, max_x);
+            let below_y = cursor_phys_y + (28.0 * scale) as i32;
+            let desired_y = if below_y <= max_y {
+                below_y
+            } else {
+                (cursor_phys_y - win_size.height as i32 - (24.0 * scale) as i32).clamp(min_y, max_y)
+            };
+
+            let _ = window.set_position(PhysicalPosition::new(desired_x, desired_y));
             return;
         }
     }
@@ -263,9 +345,7 @@ fn position_floating_bar(
 
 pub fn open_settings_window(app: &AppHandle, tab: Option<String>) -> Result<(), AppError> {
     if let Some(window) = app.get_webview_window("settings") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
+        os_focus::activate_own_window(&window);
     }
     if let Some(tab_name) = tab {
         let _ = app.emit(EVENT_OPEN_SETTINGS_TAB, tab_name);
@@ -288,6 +368,8 @@ pub fn save_settings(app: &AppHandle, new_settings: AppSettings) -> Result<AppSe
         sync_autostart(app, saved.auto_start_enabled);
     }
 
+    state.input_watcher.set_enabled(saved.auto_intercept_enabled);
+
     {
         let mut guard = state
             .settings
@@ -298,11 +380,33 @@ pub fn save_settings(app: &AppHandle, new_settings: AppSettings) -> Result<AppSe
 
     if let Ok(guard) = state.tray_handles.lock() {
         if let Some(handles) = guard.as_ref() {
-            tray::sync_tray_menu(handles, &saved);
+            tray::sync_tray_menu(app, handles, &saved);
         }
     }
 
     let _ = app.emit(EVENT_SETTINGS_CHANGED, &saved);
+    Ok(saved)
+}
+
+pub fn set_auto_intercept(app: &AppHandle, enabled: bool) -> Result<AppSettings, AppError> {
+    let state = app.state::<AppState>();
+    let mut next = state.current_settings()?;
+    next.auto_intercept_enabled = enabled;
+    let saved = save_settings(app, next)?;
+
+    if !enabled {
+        // Standalone OFF mode: keep/show the Floating Bar visible so the user can
+        // type and copy translations directly.
+        if let Some(window) = app.get_webview_window("floating-bar") {
+            if !window.is_visible().unwrap_or(false) {
+                show_floating_bar(app, false);
+            } else {
+                state.input_watcher.set_bar_visible(true);
+                let _ = window.set_focus();
+            }
+        }
+    }
+
     Ok(saved)
 }
 
@@ -421,6 +525,18 @@ pub async fn commit_translation(
 
     let settings = state.current_settings()?;
     let clipboard_backend = TauriClipboardBackend::new(app.clone());
+
+    // Mode OFF: standalone window — copy translation to clipboard without hiding or pasting.
+    if !settings.auto_intercept_enabled {
+        clipboard_backend.write_text(&req.translated_text)?;
+        record_commit_history(&state.history_store, settings.history_enabled, &req);
+        return Ok(CommitOutcome {
+            pasted: false,
+            copied_fallback: true,
+            warning_message: None,
+        });
+    }
+
     let permissions = os_focus::check_os_permissions();
 
     if !permissions.accessibility_granted {
@@ -465,6 +581,7 @@ pub async fn commit_translation(
     if let Some(window) = app.get_webview_window("floating-bar") {
         let _ = window.hide();
     }
+    state.input_watcher.set_bar_visible(false);
 
     // Verify focus actually returned to the captured target window BEFORE touching
     // the clipboard or sending Cmd+V / Ctrl+V.
@@ -472,6 +589,7 @@ pub async fn commit_translation(
         if let Some(window) = app.get_webview_window("floating-bar") {
             let _ = window.show();
             let _ = window.set_focus();
+            state.input_watcher.set_bar_visible(true);
         }
         clipboard_backend.write_text(&req.translated_text)?;
         record_commit_history(&state.history_store, settings.history_enabled, &req);
@@ -505,6 +623,7 @@ pub async fn commit_translation(
             if let Some(window) = app.get_webview_window("floating-bar") {
                 let _ = window.show();
                 let _ = window.set_focus();
+                state.input_watcher.set_bar_visible(true);
             }
             Err(err)
         }
@@ -514,6 +633,8 @@ pub async fn commit_translation(
 pub fn cancel_session(app: &AppHandle) {
     let state = app.state::<AppState>();
     state.cancel_active_preview();
+    state.input_watcher.set_bar_visible(false);
+    state.input_watcher.set_bypass_until_next_click(true);
     let target = state.take_target_window();
 
     if let Some(window) = app.get_webview_window("floating-bar") {

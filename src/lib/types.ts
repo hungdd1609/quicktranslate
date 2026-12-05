@@ -1,7 +1,7 @@
 export type SourceLanguage = "Auto" | "Vi" | "En" | "Pt" | "Tet";
 export type TargetLanguage = "En" | "Vi" | "Pt" | "Tet";
 export type Tone = "Neutral" | "Formal" | "Casual";
-export type ProviderKind = "Gemini" | "OpenAiCompat";
+export type ProviderKind = "GoogleFree" | "Gemini" | "OpenAiCompat";
 
 export interface GeminiConfig {
   model: string;
@@ -20,6 +20,7 @@ export interface WindowPosition {
 export interface AppSettings {
   schemaVersion: number;
   hotkey: string;
+  autoInterceptEnabled: boolean;
   sourceLang: SourceLanguage;
   targetLang: TargetLanguage;
   tone: Tone;
@@ -34,10 +35,15 @@ export interface AppSettings {
   autoStartEnabled: boolean;
 }
 
+export interface SessionOpenedPayload {
+  settings: AppSettings;
+  initialText: string;
+}
+
 export interface KeyStatus {
   provider: ProviderKind;
   hasKey: boolean;
-  source: "keychain" | "env" | "none";
+  source: "keychain" | "env" | "builtin" | "none";
 }
 
 export interface TranslatePreviewRequest {
@@ -89,6 +95,12 @@ export interface IpcErrorPayload {
   message: string;
 }
 
+export const PROVIDER_LABELS: Record<ProviderKind, string> = {
+  GoogleFree: "Google Translate (Free — No API Key)",
+  Gemini: "Google Gemini AI (Tone-Aware)",
+  OpenAiCompat: "OpenAI-Compatible / Local LLM",
+};
+
 export const SOURCE_LANGUAGE_LABELS: Record<SourceLanguage, string> = {
   Auto: "Auto Detect",
   Vi: "Tiếng Việt (VI)",
@@ -111,15 +123,16 @@ export const TONE_LABELS: Record<Tone, string> = {
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  schemaVersion: 1,
+  schemaVersion: 2,
   hotkey: "CommandOrControl+Alt+T",
+  autoInterceptEnabled: true,
   sourceLang: "Vi",
   targetLang: "En",
   tone: "Neutral",
   livePreviewEnabled: true,
-  livePreviewDebounceMs: 500,
+  livePreviewDebounceMs: 350,
   maxInputChars: 5000,
-  activeProvider: "Gemini",
+  activeProvider: "GoogleFree",
   gemini: {
     model: "gemini-2.5-flash",
   },

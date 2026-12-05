@@ -1,4 +1,5 @@
 pub mod gemini;
+pub mod google_free;
 pub mod openai_compat;
 pub mod prompt;
 
@@ -13,6 +14,7 @@ use crate::error::AppError;
 use crate::secrets::SecretManager;
 use crate::telemetry::SecretText;
 use crate::translator::gemini::GeminiTranslator;
+use crate::translator::google_free::GoogleFreeTranslator;
 use crate::translator::openai_compat::OpenAiCompatibleTranslator;
 
 pub const TRANSLATION_TIMEOUT: Duration = Duration::from_secs(8);
@@ -93,6 +95,7 @@ pub fn build_translator_for_provider(
 ) -> Result<Box<dyn Translator>, AppError> {
     let api_key = secrets.resolve_key(provider)?;
     match provider {
+        ProviderKind::GoogleFree => Ok(Box::new(GoogleFreeTranslator::new(client.clone()))),
         ProviderKind::Gemini => {
             let key = api_key.ok_or_else(|| AppError::MissingApiKey {
                 provider: ProviderKind::Gemini.display_name().to_string(),

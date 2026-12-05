@@ -33,10 +33,19 @@ describe("SettingsWindow", () => {
     openTabHandler = null;
     vi.mocked(ipc.getSettings).mockResolvedValue({ ...DEFAULT_SETTINGS });
     vi.mocked(ipc.saveSettings).mockImplementation(async (s) => s);
-    vi.mocked(ipc.getKeyStatus).mockResolvedValue({
-      provider: "Gemini",
-      hasKey: false,
-      source: "none",
+    vi.mocked(ipc.getKeyStatus).mockImplementation(async (provider) => {
+      if (provider === "GoogleFree") {
+        return {
+          provider: "GoogleFree",
+          hasKey: true,
+          source: "builtin",
+        };
+      }
+      return {
+        provider,
+        hasKey: false,
+        source: "none",
+      };
     });
     vi.mocked(ipc.setApiKey).mockResolvedValue({
       provider: "Gemini",
@@ -50,8 +59,8 @@ describe("SettingsWindow", () => {
     });
     vi.mocked(ipc.testProviderConnection).mockResolvedValue({
       translatedText: "Hello",
-      provider: "Gemini",
-      model: "gemini-2.5-flash",
+      provider: "GoogleFree",
+      model: "google-translate-free",
       latencyMs: 142,
     });
     vi.mocked(ipc.getHistory).mockResolvedValue([]);
@@ -69,10 +78,27 @@ describe("SettingsWindow", () => {
     });
   });
 
-  it("manages provider config, OS Keychain key save/delete, and Test Connection", async () => {
+  it("defaults to GoogleFree with Built-in Free badge and manages Gemini/OpenAI keys + Test Connection", async () => {
     render(<SettingsWindow />);
 
     await waitFor(() => expect(ipc.getSettings).toHaveBeenCalled());
+
+    // GoogleFree is default: Built-in Free badge, no API key input shown, Test Connection works
+    expect(
+      screen.getByText("Built-in Free — Không cần API Key")
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText("API key")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Test Connection" }));
+    await waitFor(() => {
+      expect(ipc.testProviderConnection).toHaveBeenCalledWith("GoogleFree");
+    });
+
+    // Switch to Gemini: shows API key input and OS Keychain management
+    fireEvent.click(screen.getByRole("radio", { name: /Google Gemini AI/i }));
+    await waitFor(() => {
+      expect(ipc.getKeyStatus).toHaveBeenCalledWith("Gemini");
+    });
     expect(screen.getByText("Not Configured")).toBeInTheDocument();
 
     // Save API key
@@ -86,7 +112,13 @@ describe("SettingsWindow", () => {
     });
     expect(screen.getByText("Saved in OS Keychain")).toBeInTheDocument();
 
-    // Test Connection
+    // Test Connection on Gemini
+    vi.mocked(ipc.testProviderConnection).mockResolvedValueOnce({
+      translatedText: "Hello",
+      provider: "Gemini",
+      model: "gemini-2.5-flash",
+      latencyMs: 142,
+    });
     fireEvent.click(screen.getByRole("button", { name: "Test Connection" }));
     await waitFor(() => {
       expect(ipc.testProviderConnection).toHaveBeenCalledWith("Gemini");
@@ -113,6 +145,27 @@ describe("SettingsWindow", () => {
     expect(
       screen.getByText(/HTTPS is required for remote hosts/i)
     ).toBeInTheDocument();
+  });
+
+  it("toggles ON / OFF Input Mode in Shortcuts & Behavior tab", async () => {
+    render(<SettingsWindow />);
+    await waitFor(() => expect(ipc.getSettings).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole("tab", { name: "Shortcuts & Behavior" }));
+    const modeCheckbox = screen.getByLabelText(
+      "ON / OFF Input Mode"
+    ) as HTMLInputElement;
+    expect(modeCheckbox.checked).toBe(true);
+
+    fireEvent.click(modeCheckbox);
+    expect(modeCheckbox.checked).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Preferences" }));
+    await waitFor(() => {
+      expect(ipc.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ autoInterceptEnabled: false })
+      );
+    });
   });
 
   it("records global hotkey and reverts on OS shortcut conflict error", async () => {

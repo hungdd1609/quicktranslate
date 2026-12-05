@@ -112,3 +112,14 @@ QuickTranslate brings the **Google Keyboard (Gboard) / Samsung Keyboard Translat
 1. **Input & Output Languages (`F2`):** Both **Source (Input)** and **Target (Output)** languages are explicitly selectable by the user (`VI`, `EN`, `PT`, `TET`, plus `Auto-detect` for input) with quick Swap (`⇄`). Portuguese uses `pt-PT` (European / Timor-Leste standard) and Tetum uses modern professional Tetun Dili.
 2. **Local History Default (`F6`):** Defaults to **OFF (opt-in)** for strict privacy.
 3. **Floating Bar Position:** Opens at **bottom-center of the active monitor** by default, is draggable, and remembers its last dragged position.
+
+
+---
+
+## v0.2.0 Product Evolution — Free Google Translate & ON/OFF Input-Method Mode (Approved by User)
+
+1. **`FR-15` — Built-in Free Google Translate Provider (`GoogleFree`, Default):**
+   - Provide zero-config out-of-the-box translation via `https://translate.googleapis.com/translate_a/single` (`client=gtx`, `dj=1`) supporting `Auto`, `VI`, `EN`, `PT`, and `TET` (`tet`) with no API key required, alongside `Gemini` and `OpenAiCompat`.
+2. **`FR-16` — `ON / OFF` Input-Method Mode (`autoInterceptEnabled`):**
+   - **Mode `ON` (Auto Input-Field Intercept):** When enabled, clicking into any external editable input field (excluding password fields) and typing characters automatically intercepts the typed characters into QuickTranslate's Floating Translate Box, displays live translation, and upon pressing `Enter` automatically inserts the translated text into that input field (`Esc` dismisses and temporarily bypasses the current field until the next input click).
+   - **Mode `OFF` (Manual App & Copy Mode):** Disables global input-field interception; the user types/pastes directly inside the QuickTranslate window and copies (`Enter` or `Copy` button) the translated text into any target input field manually.

@@ -1,13 +1,15 @@
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Wry};
+use tauri::{AppHandle, Manager, Wry};
 
 use crate::config::{AppSettings, SourceLanguage, TargetLanguage, Tone};
 use crate::error::AppError;
-use crate::orchestrator;
+use crate::orchestrator::{self, AppState};
 
 const TRAY_ICON_BYTES: &[u8] = include_bytes!("../icons/tray-icon.png");
+const TRAY_ID: &str = "quicktranslate-tray";
 
+const ID_TOGGLE_AUTO_INTERCEPT: &str = "tray_toggle_auto_intercept";
 const ID_OPEN_BAR: &str = "tray_open_bar";
 const ID_OPEN_SETTINGS: &str = "tray_open_settings";
 const ID_QUIT: &str = "tray_quit";
@@ -28,6 +30,7 @@ const ID_TONE_FORMAL: &str = "tray_tone_formal";
 const ID_TONE_CASUAL: &str = "tray_tone_casual";
 
 pub struct TrayMenuHandles {
+    toggle_auto_intercept: MenuItem<Wry>,
     src_auto: CheckMenuItem<Wry>,
     src_vi: CheckMenuItem<Wry>,
     src_en: CheckMenuItem<Wry>,
@@ -42,7 +45,35 @@ pub struct TrayMenuHandles {
     tone_casual: CheckMenuItem<Wry>,
 }
 
+fn auto_mode_menu_label(enabled: bool) -> &'static str {
+    if enabled {
+        "Auto Input Mode: ON"
+    } else {
+        "Auto Input Mode: OFF"
+    }
+}
+
+fn set_macos_tray_title(tray: &tauri::tray::TrayIcon<Wry>, enabled: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = tray.set_title(Some(if enabled { "ON" } else { "OFF" }));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (tray, enabled);
+    }
+}
+
 pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandles, AppError> {
+    let toggle_auto_intercept = MenuItem::with_id(
+        app,
+        ID_TOGGLE_AUTO_INTERCEPT,
+        auto_mode_menu_label(initial.auto_intercept_enabled),
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| AppError::ConfigError(format!("Tray menu error: {e}")))?;
+
     let open_bar = MenuItem::with_id(app, ID_OPEN_BAR, "Open Translate Bar", true, None::<&str>)
         .map_err(|e| AppError::ConfigError(format!("Tray menu error: {e}")))?;
 
@@ -194,6 +225,7 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
     let menu = Menu::with_items(
         app,
         &[
+            &toggle_auto_intercept,
             &open_bar,
             &sep1,
             &source_submenu,
@@ -209,7 +241,7 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
     let icon = tauri::image::Image::from_bytes(TRAY_ICON_BYTES)
         .map_err(|e| AppError::ConfigError(format!("Tray icon load error: {e}")))?;
 
-    TrayIconBuilder::with_id("quicktranslate-tray")
+    let tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
         .icon_as_template(cfg!(target_os = "macos"))
         .tooltip("QuickTranslate")
@@ -220,7 +252,10 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
         .build(app)
         .map_err(|e| AppError::ConfigError(format!("Tray icon creation error: {e}")))?;
 
+    set_macos_tray_title(&tray, initial.auto_intercept_enabled);
+
     Ok(TrayMenuHandles {
+        toggle_auto_intercept,
         src_auto,
         src_vi,
         src_en,
@@ -236,7 +271,13 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
     })
 }
 
-pub fn sync_tray_menu(handles: &TrayMenuHandles, settings: &AppSettings) {
+pub fn sync_tray_menu(app: &AppHandle, handles: &TrayMenuHandles, settings: &AppSettings) {
+    let _ = handles
+        .toggle_auto_intercept
+        .set_text(auto_mode_menu_label(settings.auto_intercept_enabled));
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        set_macos_tray_title(&tray, settings.auto_intercept_enabled);
+    }
     let _ = handles
         .src_auto
         .set_checked(settings.source_lang == SourceLanguage::Auto);
@@ -273,6 +314,14 @@ pub fn sync_tray_menu(handles: &TrayMenuHandles, settings: &AppSettings) {
 
 fn handle_tray_menu_event(app: &AppHandle, id: &str) {
     let res = match id {
+        ID_TOGGLE_AUTO_INTERCEPT => {
+            let current = app
+                .state::<AppState>()
+                .current_settings()
+                .map(|s| s.auto_intercept_enabled)
+                .unwrap_or(true);
+            orchestrator::set_auto_intercept(app, !current).map(|_| ())
+        }
         ID_OPEN_BAR => {
             orchestrator::show_floating_bar(app, false);
             Ok(())

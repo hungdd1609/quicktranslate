@@ -6,6 +6,7 @@ import {
   copyTextToClipboard,
   getSettings,
   isAuthErrorCode,
+  onAppendCapturedText,
   onBarMoved,
   onSessionOpened,
   onSettingsChanged,
@@ -14,6 +15,7 @@ import {
   parseIpcError,
   saveBarPosition,
   saveSettings,
+  setAutoIntercept,
   translatePreview,
 } from "../../lib/ipc";
 import {
@@ -23,6 +25,8 @@ import {
   TONE_LABELS,
   type AppSettings,
   type IpcErrorPayload,
+  type ProviderKind,
+  type SessionOpenedPayload,
   type SourceLanguage,
   type TargetLanguage,
   type Tone,
@@ -31,6 +35,12 @@ import {
 const SOURCE_LANGUAGES: SourceLanguage[] = ["Auto", "Vi", "En", "Pt", "Tet"];
 const TARGET_LANGUAGES: TargetLanguage[] = ["En", "Vi", "Pt", "Tet"];
 const TONES: Tone[] = ["Neutral", "Formal", "Casual"];
+
+const COMPACT_PROVIDER_LABELS: Record<ProviderKind, string> = {
+  GoogleFree: "Google Dịch (Free)",
+  Gemini: "Gemini AI",
+  OpenAiCompat: "OpenAI",
+};
 
 function makeTranslationKey(
   text: string,
@@ -57,6 +67,7 @@ export function FloatingBar() {
   const [error, setError] = useState<IpcErrorPayload | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   const [copiedNotice, setCopiedNotice] = useState(false);
+  const [offCopiedNotice, setOffCopiedNotice] = useState(false);
 
   const sourceInputRef = useRef<HTMLTextAreaElement | null>(null);
   const previewSeqRef = useRef(0);
@@ -64,6 +75,10 @@ export function FloatingBar() {
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isUserDraggingRef = useRef(false);
   const dragWindowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scheduleDebouncedRef = useRef<
+    (nextValue: string, enabledOverride?: boolean, delayOverrideMs?: number) => void
+  >(() => {});
+  const cancelDebounceRef = useRef<() => void>(() => {});
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -148,31 +163,92 @@ export function FloatingBar() {
       });
 
     let unlistenSession: (() => void) | undefined;
+    let unlistenAppend: (() => void) | undefined;
     let unlistenSettings: (() => void) | undefined;
     let unlistenMove: (() => void) | undefined;
 
-    void onSessionOpened((fresh) => {
+    void onSessionOpened((payload) => {
+      const raw = payload as SessionOpenedPayload | AppSettings;
+      const fresh = "settings" in raw ? raw.settings : raw;
+      const initialText = "settings" in raw ? (raw.initialText ?? "") : "";
+
       previewSeqRef.current += 1;
+      cancelDebounceRef.current();
       isUserDraggingRef.current = false;
       if (dragWindowTimerRef.current !== null) {
         clearTimeout(dragWindowTimerRef.current);
         dragWindowTimerRef.current = null;
       }
+      settingsRef.current = fresh;
+      sourceTextRef.current = initialText;
       setSettings(fresh);
-      setSourceText("");
+      setSourceText(initialText);
       setTranslatedText("");
       setIsPreviewManuallyEdited(false);
       setLastTranslatedKey("");
       setLatencyMs(null);
       setError(null);
       setWarning(null);
+      setOffCopiedNotice(false);
       setIsTranslating(false);
       setIsCommitting(false);
+
       requestAnimationFrame(() => {
-        sourceInputRef.current?.focus();
+        const el = sourceInputRef.current;
+        if (el) {
+          el.focus();
+          if (initialText.length > 0) {
+            el.setSelectionRange(initialText.length, initialText.length);
+          }
+        }
       });
+
+      if (
+        initialText.trim().length > 0 &&
+        countUnicodeChars(initialText) <= fresh.maxInputChars
+      ) {
+        scheduleDebouncedRef.current(
+          initialText,
+          fresh.livePreviewEnabled,
+          fresh.livePreviewDebounceMs
+        );
+      }
     }).then((fn) => {
       unlistenSession = fn;
+    });
+
+    void onAppendCapturedText((chunk) => {
+      if (!chunk) {
+        return;
+      }
+      const nextText = sourceTextRef.current + chunk;
+      sourceTextRef.current = nextText;
+      setSourceText(nextText);
+      setIsPreviewManuallyEdited(false);
+      setWarning(null);
+      setOffCopiedNotice(false);
+
+      const nextCount = countUnicodeChars(nextText);
+      if (nextCount > settingsRef.current.maxInputChars) {
+        setError({
+          code: "INPUT_TOO_LONG",
+          message: `Input exceeds ${settingsRef.current.maxInputChars} characters (${nextCount} / ${settingsRef.current.maxInputChars}).`,
+        });
+      } else {
+        setError(null);
+        if (nextText.trim().length > 0) {
+          scheduleDebouncedRef.current(nextText);
+        }
+      }
+
+      requestAnimationFrame(() => {
+        const el = sourceInputRef.current;
+        if (el) {
+          el.setSelectionRange(nextText.length, nextText.length);
+        }
+      });
+    }).then((fn) => {
+      unlistenAppend = fn;
     });
 
     void onSettingsChanged((fresh) => {
@@ -224,6 +300,7 @@ export function FloatingBar() {
     return () => {
       mounted = false;
       unlistenSession?.();
+      unlistenAppend?.();
       unlistenSettings?.();
       unlistenMove?.();
       if (moveSaveTimerRef.current !== null) {
@@ -238,6 +315,24 @@ export function FloatingBar() {
     };
   }, [runPreview]);
 
+  const handleQuickClear = useCallback(() => {
+    previewSeqRef.current += 1;
+    cancelDebounceRef.current();
+    sourceTextRef.current = "";
+    setSourceText("");
+    setTranslatedText("");
+    setIsPreviewManuallyEdited(false);
+    setLastTranslatedKey("");
+    setLatencyMs(null);
+    setError(null);
+    setWarning(null);
+    setOffCopiedNotice(false);
+    setIsTranslating(false);
+    requestAnimationFrame(() => {
+      sourceInputRef.current?.focus();
+    });
+  }, []);
+
   const handleCancel = useCallback(async () => {
     previewSeqRef.current += 1;
     setIsTranslating(false);
@@ -247,6 +342,14 @@ export function FloatingBar() {
       // Closing session should remain resilient
     }
   }, []);
+
+  const handleEscapeKey = useCallback(async () => {
+    if (!settingsRef.current.autoInterceptEnabled) {
+      handleQuickClear();
+      return;
+    }
+    await handleCancel();
+  }, [handleCancel, handleQuickClear]);
 
   const handleCommit = useCallback(async () => {
     if (isCommitting) {
@@ -315,7 +418,10 @@ export function FloatingBar() {
         tone: settings.tone,
       });
 
-      if (outcome.warningMessage) {
+      if (!settings.autoInterceptEnabled) {
+        await copyTextToClipboard(textToCommit);
+        setOffCopiedNotice(true);
+      } else if (outcome.warningMessage) {
         setWarning(outcome.warningMessage);
       } else if (outcome.pasted) {
         setSourceText("");
@@ -339,6 +445,7 @@ export function FloatingBar() {
     isCommitting,
     isPreviewManuallyEdited,
     lastTranslatedKey,
+    settings.autoInterceptEnabled,
     settings.maxInputChars,
     settings.sourceLang,
     settings.targetLang,
@@ -352,6 +459,7 @@ export function FloatingBar() {
       setSourceText(nextValue);
       setIsPreviewManuallyEdited(false);
       setWarning(null);
+      setOffCopiedNotice(false);
 
       const nextCharCount = countUnicodeChars(nextValue);
       if (nextCharCount > settingsRef.current.maxInputChars) {
@@ -398,11 +506,14 @@ export function FloatingBar() {
       void handleCommit();
     },
     onCancel: () => {
-      void handleCancel();
+      void handleEscapeKey();
     },
     livePreviewEnabled: settings.livePreviewEnabled,
     debounceMs: settings.livePreviewDebounceMs,
   });
+
+  scheduleDebouncedRef.current = ime.scheduleDebounced;
+  cancelDebounceRef.current = ime.cancelPendingDebounce;
 
   const persistAndRefreshPreview = useCallback(
     async (nextSettings: AppSettings) => {
@@ -530,6 +641,20 @@ export function FloatingBar() {
     }
   };
 
+  const handleToggleAutoIntercept = async () => {
+    const nextEnabled = !settings.autoInterceptEnabled;
+    setError(null);
+    setOffCopiedNotice(false);
+    setSettings((prev) => ({ ...prev, autoInterceptEnabled: nextEnabled }));
+    try {
+      const updated = await setAutoIntercept(nextEnabled);
+      setSettings(updated);
+    } catch (err) {
+      setSettings((prev) => ({ ...prev, autoInterceptEnabled: !nextEnabled }));
+      setError(parseIpcError(err));
+    }
+  };
+
   const handlePreviewKeyDown = (
     e: React.KeyboardEvent<HTMLTextAreaElement>
   ) => {
@@ -543,7 +668,7 @@ export function FloatingBar() {
     } else if (e.key === "Escape") {
       e.preventDefault();
       ime.cancelPendingDebounce();
-      void handleCancel();
+      void handleEscapeKey();
     }
   };
 
@@ -551,6 +676,8 @@ export function FloatingBar() {
   const isOverLimit = sourceCharCount > settings.maxInputChars;
   const showAccessibilityButton =
     Boolean(warning) && /accessibility/i.test(warning ?? "");
+  const isAutoMode = settings.autoInterceptEnabled;
+  const isGoogleFree = settings.activeProvider === "GoogleFree";
 
   return (
     <div className="floating-bar-root">
@@ -566,6 +693,24 @@ export function FloatingBar() {
               ⋮⋮
             </span>
           </div>
+
+          <button
+            type="button"
+            className={`fb-mode-pill ${isAutoMode ? "is-on" : "is-off"}`}
+            aria-label="Toggle auto input mode"
+            aria-pressed={isAutoMode}
+            title={
+              isAutoMode
+                ? "Đang BẬT: Tự bắt ký tự khi gõ vào ô input & bấm Enter để tự điền"
+                : "Đang TẮT: Gõ trực tiếp trên QuickTranslate & Copy vào ô cần nhập"
+            }
+            onClick={() => {
+              void handleToggleAutoIntercept();
+            }}
+          >
+            <span className="fb-mode-dot" aria-hidden="true" />
+            {isAutoMode ? "ON • Tự điền" : "OFF • Copy thủ công"}
+          </button>
 
           <div className="fb-lang-group">
             <select
@@ -609,7 +754,16 @@ export function FloatingBar() {
             </select>
           </div>
 
-          <div className="fb-tone-group" role="group" aria-label="Tone">
+          <div
+            className={`fb-tone-group ${isGoogleFree ? "is-dimmed" : ""}`}
+            role="group"
+            aria-label="Tone"
+            title={
+              isGoogleFree
+                ? "Tone văn phong áp dụng khi dùng Gemini / OpenAI"
+                : undefined
+            }
+          >
             {TONES.map((tone) => (
               <button
                 key={tone}
@@ -623,30 +777,44 @@ export function FloatingBar() {
             ))}
           </div>
 
-          <button
-            type="button"
-            className="fb-icon-btn"
-            aria-label="Open settings"
-            title="Open settings"
-            onClick={() => {
-              void openSettingsWindow();
-            }}
-          >
-            <svg
-              width="15"
-              height="15"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
+          <div className="fb-header-end">
+            <button
+              type="button"
+              className="fb-icon-btn"
+              aria-label="Open settings"
+              title="Open settings"
+              onClick={() => {
+                void openSettingsWindow();
+              }}
             >
-              <circle cx="12" cy="12" r="3" />
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.09a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
-            </svg>
-          </button>
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.09a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              className="fb-icon-btn fb-close-btn"
+              aria-label="Close bar"
+              title="Đóng"
+              onClick={() => {
+                void handleCancel();
+              }}
+            >
+              ×
+            </button>
+          </div>
         </header>
 
         <div className="fb-panes">
@@ -707,6 +875,11 @@ export function FloatingBar() {
                 {isPreviewManuallyEdited && (
                   <span className="fb-badge fb-badge-edited">Edited</span>
                 )}
+                {offCopiedNotice && (
+                  <span className="fb-badge fb-badge-latency" role="status">
+                    ✓ Đã copy bản dịch vào Clipboard!
+                  </span>
+                )}
               </div>
               <button
                 type="button"
@@ -763,27 +936,37 @@ export function FloatingBar() {
         )}
 
         <footer className="fb-footer">
-          <div className="fb-hints">
-            <span>
-              <kbd>Enter</kbd> Insert
+          <div className="fb-footer-left">
+            <span className="fb-provider-badge" title="Active translation provider">
+              {COMPACT_PROVIDER_LABELS[settings.activeProvider]}
             </span>
-            <span>
-              <kbd>Shift+Enter</kbd> Newline
-            </span>
-            <span>
-              <kbd>Esc</kbd> Cancel
+            <span className="fb-hints-text">
+              {isAutoMode
+                ? "Enter: tự điền vào ô input • Shift+Enter: xuống dòng • Esc: tạm bỏ qua"
+                : "Chế độ OFF: Gõ tại đây & bấm Enter (hoặc Copy) để chép vào clipboard"}
             </span>
           </div>
           <div className="fb-actions">
-            <button
-              type="button"
-              className="fb-btn-secondary"
-              onClick={() => {
-                void handleCancel();
-              }}
-            >
-              Cancel
-            </button>
+            {isAutoMode ? (
+              <button
+                type="button"
+                className="fb-btn-secondary"
+                onClick={() => {
+                  void handleCancel();
+                }}
+              >
+                Cancel
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="fb-btn-secondary"
+                disabled={!sourceText && !translatedText}
+                onClick={handleQuickClear}
+              >
+                Xóa nhanh
+              </button>
+            )}
             <button
               type="button"
               className="fb-btn-primary"
@@ -792,7 +975,13 @@ export function FloatingBar() {
                 void handleCommit();
               }}
             >
-              {isCommitting ? "Inserting..." : "Insert"}
+              {isCommitting
+                ? isAutoMode
+                  ? "Đang chèn..."
+                  : "Đang copy..."
+                : isAutoMode
+                  ? "Chèn (Enter)"
+                  : "Copy bản dịch (Enter)"}
             </button>
           </div>
         </footer>

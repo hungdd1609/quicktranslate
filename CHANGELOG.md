@@ -2,13 +2,16 @@
 
 All notable changes to **QuickTranslate** are documented in this file.
 
+## [0.2.0] - 2026-12-05
+
+### Added
+- **Built-in Free Google Translate Provider (`GoogleFree`, Default):** Zero-setup out-of-the-box translation via Google Translate (`vi`, `en`, `pt`, `tet`, `auto`) requiring no API key, alongside `Gemini` and `OpenAiCompat`.
+- **`ON / OFF` Input-Method Mode (`autoInterceptEnabled`):**
+  - **Mode `ON` (`ON • Tự điền`):** OS-level input watcher (`CGEventTap` + `AXUIElement` on macOS, skipping `AXSecureTextField` passwords) automatically intercepts printable characters typed into any editable input field, opens the Floating Translate Box near the cursor with live translation, and inserts the translated text into the target input field when pressing `Enter` (`Esc` temporarily bypasses the current field until the next mouse click).
+  - **Mode `OFF` (`OFF • Copy thủ công`):** Disables global interception and keeps QuickTranslate open as a standalone window where typing + `Enter` (or `Copy`) copies the translated output directly to clipboard.
+- **Menu Bar Live Status:** Displays `"ON"` / `"OFF"` right next to the macOS Menu Bar tray icon with 1-click toggle.
+
 ## [0.1.0] - 2026-12-05
 
 ### Added
-- **Floating Translate Bar (`S3`, `S4`):** Gboard / Samsung Keyboard-inspired desktop floating bar summoned via customizable global shortcut (`Ctrl+Alt+T` on Windows / `Cmd+Option+T` on macOS).
-- **Vietnamese IME Safety (`S3`):** Composition-aware (`isComposing`) input hook supporting Telex/VNI typing, `Shift+Enter` newlines, debounced Live Preview, editable output preview, `Enter` insert-only paste (never auto-sending messages in chat apps), and `Esc` cancel.
-- **Input & Output Language Controls (`S4`):** Selectable Input language (`Auto`, `VI`, `EN`, `PT`, `TET`), selectable Output language (`EN`, `VI`, `PT` `pt-PT`, `TET` `Tetun Dili`), 1-click Swap (`⇄`), and `Neutral` / `Formal` / `Casual` tone controls synced with System Tray / Menu Bar.
-- **OS Focus & Clipboard Guard (`S3`, `S6`):** Explicit target window handle capture (`HWND` on Windows, `NSRunningApplication` on macOS), verified focus restoration, `Ctrl+V`/`Cmd+V` paste via `enigo`, automatic text & RGBA image clipboard preservation, macOS Accessibility onboarding, and Windows UIPI Administrator fallback.
-- **Unified `Translator` Engine (`S2`):** Google Gemini API (`gemini-2.5-flash`) and OpenAI-compatible HTTP endpoint (supporting cloud or local/on-prem LLMs), `8 s` hard timeout, `CancellationToken` abort for superseded live previews, and prompt-injection safeguards.
-- **Privacy & Security (`S1`, `S5`, `S6`):** OS Keychain API key storage (`keyring`) + environment variable fallback, `SecretText` zero-leak logging, minimal Tauri v2 capabilities & strict CSP, launch-at-login (`tauri-plugin-autostart`), and opt-in local 20-item translation history (**OFF** by default).
-- **CI & Packaging (`S7`):** GitHub Actions workflow building and testing Windows `.msi` and macOS `.dmg` installers.
+- Initial MVP release: Floating Translate Bar, Vietnamese Telex/VNI IME safety, Input/Output language pickers + Swap (`⇄`), Tone selector (`Neutral`/`Formal`/`Casual`), Gemini & OpenAI-compatible providers, OS Keychain secrets, `SecretText` zero-leak logging, Clipboard Guard (Text + RGBA Image), opt-in 20-item History, and GitHub Actions CI.

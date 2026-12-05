@@ -88,6 +88,7 @@ impl Tone {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ProviderKind {
+    GoogleFree,
     Gemini,
     OpenAiCompat,
 }
@@ -95,6 +96,7 @@ pub enum ProviderKind {
 impl ProviderKind {
     pub fn display_name(self) -> &'static str {
         match self {
+            Self::GoogleFree => "Google Translate (Free)",
             Self::Gemini => "Gemini",
             Self::OpenAiCompat => "OpenAI-Compatible",
         }
@@ -138,11 +140,17 @@ pub struct WindowPosition {
     pub y: i32,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     pub schema_version: u32,
     pub hotkey: String,
+    #[serde(default = "default_true")]
+    pub auto_intercept_enabled: bool,
     pub source_lang: SourceLanguage,
     pub target_lang: TargetLanguage,
     pub tone: Tone,
@@ -160,15 +168,16 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            schema_version: 1,
+            schema_version: 2,
             hotkey: "CommandOrControl+Alt+T".to_string(),
+            auto_intercept_enabled: true,
             source_lang: SourceLanguage::Vi,
             target_lang: TargetLanguage::En,
             tone: Tone::Neutral,
             live_preview_enabled: true,
-            live_preview_debounce_ms: 500,
+            live_preview_debounce_ms: 350,
             max_input_chars: DEFAULT_MAX_INPUT_CHARS,
-            active_provider: ProviderKind::Gemini,
+            active_provider: ProviderKind::GoogleFree,
             gemini: GeminiConfig::default(),
             openai_compat: OpenAiCompatConfig::default(),
             floating_bar_position: None,
@@ -178,11 +187,18 @@ impl Default for AppSettings {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionOpenedPayload {
+    pub settings: AppSettings,
+    pub initial_text: String,
+}
+
 impl AppSettings {
     /// Normalizes numeric bounds and whitespace without altering user intent.
     pub fn normalized(mut self) -> Self {
-        if self.schema_version == 0 {
-            self.schema_version = 1;
+        if self.schema_version < 2 {
+            self.schema_version = 2;
         }
         if self.hotkey.trim().is_empty() {
             self.hotkey = AppSettings::default().hotkey;
@@ -219,6 +235,7 @@ impl AppSettings {
 pub enum KeySource {
     Keychain,
     Env,
+    Builtin,
     None,
 }
 
@@ -452,12 +469,15 @@ mod tests {
         let loaded = repo.load().expect("load default settings");
 
         assert_eq!(loaded, AppSettings::default());
+        assert_eq!(loaded.schema_version, 2);
+        assert!(loaded.auto_intercept_enabled);
+        assert_eq!(loaded.active_provider, ProviderKind::GoogleFree);
         assert!(!loaded.history_enabled);
         assert_eq!(loaded.source_lang, SourceLanguage::Vi);
         assert_eq!(loaded.target_lang, TargetLanguage::En);
         assert_eq!(loaded.tone, Tone::Neutral);
         assert!(loaded.live_preview_enabled);
-        assert_eq!(loaded.live_preview_debounce_ms, 500);
+        assert_eq!(loaded.live_preview_debounce_ms, 350);
         assert_eq!(loaded.max_input_chars, 5000);
         assert_eq!(loaded.hotkey, "CommandOrControl+Alt+T");
         assert_eq!(loaded.gemini.model, "gemini-2.5-flash");
@@ -471,6 +491,7 @@ mod tests {
 
         let updated = AppSettings {
             hotkey: "CommandOrControl+Shift+Space".to_string(),
+            auto_intercept_enabled: false,
             source_lang: SourceLanguage::Auto,
             target_lang: TargetLanguage::Tet,
             tone: Tone::Formal,
@@ -488,13 +509,14 @@ mod tests {
             floating_bar_position: Some(WindowPosition { x: 120, y: 420 }),
             history_enabled: true,
             auto_start_enabled: true,
-            schema_version: 1,
+            schema_version: 2,
         };
 
         let saved = repo.save(&updated).expect("save settings");
         assert_eq!(saved, updated);
 
         let raw = fs::read_to_string(&path).expect("read json");
+        assert!(raw.contains("\"autoInterceptEnabled\""));
         assert!(raw.contains("\"sourceLang\""));
         assert!(raw.contains("\"targetLang\""));
         assert!(raw.contains("\"openaiCompat\""));

@@ -2,6 +2,7 @@ pub mod clipboard_guard;
 pub mod commands;
 pub mod config;
 pub mod error;
+pub mod input_watcher;
 pub mod orchestrator;
 pub mod os_focus;
 pub mod secrets;
@@ -55,7 +56,10 @@ pub fn run() {
                 *guard = Some(tray_handles);
             }
 
+            let watcher_state = Arc::clone(&state.input_watcher);
             app.manage(state);
+
+            input_watcher::start(app.handle().clone(), watcher_state);
 
             if let Err(err) =
                 orchestrator::register_global_shortcut(app.handle(), &initial_settings.hotkey)
@@ -93,6 +97,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
             commands::save_settings,
+            commands::set_auto_intercept,
             commands::get_key_status,
             commands::set_api_key,
             commands::delete_api_key,

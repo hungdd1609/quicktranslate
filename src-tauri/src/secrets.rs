@@ -156,6 +156,7 @@ impl SecretManager {
 
     pub fn key_name(provider: ProviderKind) -> &'static str {
         match provider {
+            ProviderKind::GoogleFree => "google_free_builtin",
             ProviderKind::Gemini => "gemini_api_key",
             ProviderKind::OpenAiCompat => "openai_compat_api_key",
         }
@@ -163,6 +164,7 @@ impl SecretManager {
 
     pub fn env_var_name(provider: ProviderKind) -> &'static str {
         match provider {
+            ProviderKind::GoogleFree => "",
             ProviderKind::Gemini => ENV_GEMINI_API_KEY,
             ProviderKind::OpenAiCompat => ENV_OPENAI_API_KEY,
         }
@@ -173,6 +175,9 @@ impl SecretManager {
     /// Keychain takes precedence over the environment variable fallback.
     /// Never expose this return value over IPC or in logs.
     pub fn resolve_key(&self, provider: ProviderKind) -> Result<Option<String>, AppError> {
+        if provider == ProviderKind::GoogleFree {
+            return Ok(None);
+        }
         if let Some(keychain_val) = self.store.get_secret(Self::key_name(provider))? {
             if !keychain_val.trim().is_empty() {
                 return Ok(Some(keychain_val));
@@ -189,6 +194,13 @@ impl SecretManager {
 
     /// Returns masked key availability metadata safe to return over IPC.
     pub fn get_key_status(&self, provider: ProviderKind) -> Result<KeyStatus, AppError> {
+        if provider == ProviderKind::GoogleFree {
+            return Ok(KeyStatus {
+                provider,
+                has_key: true,
+                source: KeySource::Builtin,
+            });
+        }
         if self
             .store
             .get_secret(Self::key_name(provider))?
@@ -222,6 +234,9 @@ impl SecretManager {
 
     /// Writes (or clears if empty) an API key in the OS keychain and returns masked status.
     pub fn set_key(&self, provider: ProviderKind, api_key: &str) -> Result<KeyStatus, AppError> {
+        if provider == ProviderKind::GoogleFree {
+            return self.get_key_status(provider);
+        }
         let trimmed = api_key.trim();
         if trimmed.is_empty() {
             self.store.delete_secret(Self::key_name(provider))?;
@@ -233,6 +248,9 @@ impl SecretManager {
 
     /// Deletes an API key from the OS keychain and returns updated masked status.
     pub fn delete_key(&self, provider: ProviderKind) -> Result<KeyStatus, AppError> {
+        if provider == ProviderKind::GoogleFree {
+            return self.get_key_status(provider);
+        }
         self.store.delete_secret(Self::key_name(provider))?;
         self.get_key_status(provider)
     }
@@ -342,6 +360,35 @@ mod tests {
         assert_eq!(
             mgr.resolve_key(ProviderKind::OpenAiCompat)
                 .expect("resolve"),
+            None
+        );
+    }
+
+    #[test]
+    fn google_free_always_reports_builtin_status() {
+        let store = Arc::new(InMemorySecretStore::default());
+        let env = Arc::new(InMemoryEnvLookup::default());
+        let mgr = SecretManager::new(store, env);
+
+        let status = mgr.get_key_status(ProviderKind::GoogleFree).expect("status");
+        assert_eq!(
+            status,
+            KeyStatus {
+                provider: ProviderKind::GoogleFree,
+                has_key: true,
+                source: KeySource::Builtin,
+            }
+        );
+        assert_eq!(
+            mgr.set_key(ProviderKind::GoogleFree, "ignored").expect("set"),
+            status
+        );
+        assert_eq!(
+            mgr.delete_key(ProviderKind::GoogleFree).expect("del"),
+            status
+        );
+        assert_eq!(
+            mgr.resolve_key(ProviderKind::GoogleFree).expect("resolve"),
             None
         );
     }

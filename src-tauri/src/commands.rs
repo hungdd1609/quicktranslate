@@ -19,6 +19,11 @@ pub fn save_settings(app: AppHandle, settings: AppSettings) -> Result<AppSetting
 }
 
 #[tauri::command]
+pub fn set_auto_intercept(app: AppHandle, enabled: bool) -> Result<AppSettings, AppError> {
+    orchestrator::set_auto_intercept(&app, enabled)
+}
+
+#[tauri::command]
 pub fn get_key_status(
     state: State<'_, AppState>,
     provider: ProviderKind,

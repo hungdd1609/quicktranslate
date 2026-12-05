@@ -1,7 +1,7 @@
 {
   "name": "quicktranslate",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Gboard-style Floating Translate Bar for Windows and macOS",
   "type": "module",
   "scripts": {

@@ -25,6 +25,7 @@ export interface UseImeSafeInputResult {
   handleCompositionEnd: (e: CompositionEvent<HTMLTextAreaElement>) => void;
   handleKeyDown: (e: KeyboardEvent<HTMLTextAreaElement>) => void;
   cancelPendingDebounce: () => void;
+  scheduleDebounced: (nextValue: string, enabledOverride?: boolean, delayOverrideMs?: number) => void;
 }
 
 export function useImeSafeInput({
@@ -55,6 +56,12 @@ export function useImeSafeInput({
   const onCancelRef = useRef(onCancel);
   onCancelRef.current = onCancel;
 
+  const livePreviewEnabledRef = useRef(livePreviewEnabled);
+  livePreviewEnabledRef.current = livePreviewEnabled;
+
+  const debounceMsRef = useRef(debounceMs);
+  debounceMsRef.current = debounceMs;
+
   const cancelPendingDebounce = useCallback(() => {
     if (timerRef.current !== null) {
       clearTimeout(timerRef.current);
@@ -63,19 +70,21 @@ export function useImeSafeInput({
   }, []);
 
   const scheduleDebounced = useCallback(
-    (nextValue: string) => {
+    (nextValue: string, enabledOverride?: boolean, delayOverrideMs?: number) => {
       cancelPendingDebounce();
-      if (!livePreviewEnabled) {
+      const enabled = enabledOverride ?? livePreviewEnabledRef.current;
+      if (!enabled) {
         return;
       }
+      const delay = delayOverrideMs ?? debounceMsRef.current;
       timerRef.current = setTimeout(() => {
         timerRef.current = null;
         if (!isComposingRef.current) {
           onDebouncedChangeRef.current(nextValue);
         }
-      }, debounceMs);
+      }, delay);
     },
-    [cancelPendingDebounce, debounceMs, livePreviewEnabled]
+    [cancelPendingDebounce]
   );
 
   useEffect(() => {
@@ -161,5 +170,6 @@ export function useImeSafeInput({
     handleCompositionEnd,
     handleKeyDown,
     cancelPendingDebounce,
+    scheduleDebounced,
   };
 }

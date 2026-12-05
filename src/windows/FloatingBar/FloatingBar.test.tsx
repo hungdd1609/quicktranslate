@@ -8,7 +8,11 @@ import {
 } from "@testing-library/react";
 import { FloatingBar } from "./FloatingBar";
 import * as ipc from "../../lib/ipc";
-import { DEFAULT_SETTINGS, type AppSettings } from "../../lib/types";
+import {
+  DEFAULT_SETTINGS,
+  type AppSettings,
+  type SessionOpenedPayload,
+} from "../../lib/types";
 
 vi.mock("../../lib/ipc", async () => {
   const actual = await vi.importActual<typeof import("../../lib/ipc")>(
@@ -18,6 +22,7 @@ vi.mock("../../lib/ipc", async () => {
     ...actual,
     getSettings: vi.fn(),
     saveSettings: vi.fn(),
+    setAutoIntercept: vi.fn(),
     translatePreview: vi.fn(),
     commitTranslation: vi.fn(),
     cancelSession: vi.fn(),
@@ -25,28 +30,37 @@ vi.mock("../../lib/ipc", async () => {
     openSettingsWindow: vi.fn(),
     openAccessibilitySettings: vi.fn(),
     onSessionOpened: vi.fn(),
+    onAppendCapturedText: vi.fn(),
     onSettingsChanged: vi.fn(),
     onBarMoved: vi.fn(),
   };
 });
 
 describe("FloatingBar", () => {
-  let sessionOpenedHandler: ((s: AppSettings) => void) | null = null;
+  let sessionOpenedHandler:
+    | ((payload: SessionOpenedPayload) => void)
+    | null = null;
+  let appendCapturedTextHandler: ((chunk: string) => void) | null = null;
   let settingsChangedHandler: ((s: AppSettings) => void) | null = null;
   let barMovedHandler: ((pos: { x: number; y: number }) => void) | null = null;
 
   beforeEach(() => {
     vi.clearAllMocks();
     sessionOpenedHandler = null;
+    appendCapturedTextHandler = null;
     settingsChangedHandler = null;
     barMovedHandler = null;
 
     vi.mocked(ipc.getSettings).mockResolvedValue({ ...DEFAULT_SETTINGS });
     vi.mocked(ipc.saveSettings).mockImplementation(async (s) => s);
+    vi.mocked(ipc.setAutoIntercept).mockImplementation(async (enabled) => ({
+      ...DEFAULT_SETTINGS,
+      autoInterceptEnabled: enabled,
+    }));
     vi.mocked(ipc.translatePreview).mockResolvedValue({
       translatedText: "Hello team",
-      provider: "Gemini",
-      model: "gemini-2.5-flash",
+      provider: "GoogleFree",
+      model: "google-translate-free",
       latencyMs: 95,
     });
     vi.mocked(ipc.commitTranslation).mockResolvedValue({
@@ -60,6 +74,10 @@ describe("FloatingBar", () => {
     vi.mocked(ipc.openAccessibilitySettings).mockResolvedValue();
     vi.mocked(ipc.onSessionOpened).mockImplementation(async (cb) => {
       sessionOpenedHandler = cb;
+      return () => {};
+    });
+    vi.mocked(ipc.onAppendCapturedText).mockImplementation(async (cb) => {
+      appendCapturedTextHandler = cb;
       return () => {};
     });
     vi.mocked(ipc.onSettingsChanged).mockImplementation(async (cb) => {
@@ -377,8 +395,11 @@ describe("FloatingBar", () => {
 
     act(() => {
       sessionOpenedHandler?.({
-        ...DEFAULT_SETTINGS,
-        targetLang: "Pt",
+        settings: {
+          ...DEFAULT_SETTINGS,
+          targetLang: "Pt",
+        },
+        initialText: "",
       });
     });
 
@@ -532,5 +553,109 @@ describe("FloatingBar", () => {
     fireEvent.change(sourceTextarea, { target: { value: `${fiveEmojis}😅` } });
     expect(screen.getByText("6 / 5")).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent("6 / 5");
+  });
+
+  it("v0.2.0: toggles ON / OFF mode via header pill and switches Mode OFF Copy behavior", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, {
+      clipboard: { writeText },
+    });
+
+    render(<FloatingBar />);
+    await waitFor(() => expect(ipc.getSettings).toHaveBeenCalled());
+
+    // Default ON mode
+    const toggleBtn = screen.getByLabelText("Toggle auto input mode");
+    expect(toggleBtn).toHaveTextContent("ON • Tự điền");
+    expect(toggleBtn).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByRole("button", { name: "Chèn (Enter)" })
+    ).toBeInTheDocument();
+    expect(screen.getByText("Google Dịch (Free)")).toBeInTheDocument();
+
+    // Toggle to OFF mode
+    fireEvent.click(toggleBtn);
+    await waitFor(() => {
+      expect(ipc.setAutoIntercept).toHaveBeenCalledWith(false);
+    });
+
+    expect(toggleBtn).toHaveTextContent("OFF • Copy thủ công");
+    expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
+    expect(
+      screen.getByRole("button", { name: "Copy bản dịch (Enter)" })
+    ).toBeInTheDocument();
+
+    const sourceTextarea = screen.getByLabelText(
+      "Source text"
+    ) as HTMLTextAreaElement;
+    const previewTextarea = screen.getByLabelText(
+      "Translated preview"
+    ) as HTMLTextAreaElement;
+
+    fireEvent.change(sourceTextarea, { target: { value: "Chào bạn" } });
+    fireEvent.keyDown(sourceTextarea, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(ipc.commitTranslation).toHaveBeenCalled();
+      expect(writeText).toHaveBeenCalledWith("Hello team");
+    });
+
+    // Mode OFF keeps text intact and shows copied confirmation
+    expect(sourceTextarea.value).toBe("Chào bạn");
+    expect(previewTextarea.value).toBe("Hello team");
+    expect(
+      screen.getByText("✓ Đã copy bản dịch vào Clipboard!")
+    ).toBeInTheDocument();
+
+    // Esc in Mode OFF clears draft without calling cancelSession
+    fireEvent.keyDown(sourceTextarea, { key: "Escape" });
+    expect(sourceTextarea.value).toBe("");
+    expect(previewTextarea.value).toBe("");
+    expect(ipc.cancelSession).not.toHaveBeenCalled();
+
+    // Close button (×) calls cancelSession
+    fireEvent.click(screen.getByLabelText("Close bar"));
+    expect(ipc.cancelSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("v0.2.0: pre-populates initialText on qt://session-opened and appends qt://append-captured-text", async () => {
+    vi.useFakeTimers();
+    render(<FloatingBar />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const sourceTextarea = screen.getByLabelText(
+      "Source text"
+    ) as HTMLTextAreaElement;
+
+    act(() => {
+      sessionOpenedHandler?.({
+        settings: { ...DEFAULT_SETTINGS, livePreviewDebounceMs: 350 },
+        initialText: "x",
+      });
+    });
+
+    expect(sourceTextarea.value).toBe("x");
+
+    act(() => {
+      appendCapturedTextHandler?.("in chào");
+    });
+
+    expect(sourceTextarea.value).toBe("xin chào");
+    expect(ipc.translatePreview).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(350);
+      await Promise.resolve();
+    });
+
+    expect(ipc.translatePreview).toHaveBeenCalledTimes(1);
+    expect(ipc.translatePreview).toHaveBeenCalledWith({
+      text: "xin chào",
+      sourceLang: "Vi",
+      targetLang: "En",
+      tone: "Neutral",
+    });
   });
 });

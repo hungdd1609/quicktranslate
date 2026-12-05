@@ -123,3 +123,14 @@ pub fn configure_floating_panel(window: &tauri::WebviewWindow) {
         macos::configure_macos_floating_panel(window);
     }
 }
+
+/// Brings a QuickTranslate window to active keyboard foreground across platforms.
+pub fn activate_own_window(window: &tauri::WebviewWindow) {
+    let _ = window.show();
+    let _ = window.unminimize();
+    #[cfg(target_os = "macos")]
+    {
+        macos::activate_macos_window(window);
+    }
+    let _ = window.set_focus();
+}

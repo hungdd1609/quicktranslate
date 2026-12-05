@@ -44,6 +44,26 @@ pub fn configure_macos_floating_panel(window: &tauri::WebviewWindow) {
     }
 }
 
+/// Explicitly activates the QuickTranslate accessory process and makes `window` key & frontmost
+/// so keyboard input immediately enters the Floating Bar even under `ActivationPolicy::Accessory`.
+pub fn activate_macos_window(window: &tauri::WebviewWindow) {
+    // SAFETY: Called on the main thread for a valid Tauri `WebviewWindow`.
+    unsafe {
+        let current = NSRunningApplication::currentApplication();
+        #[allow(deprecated)]
+        let _ = current.activateWithOptions(
+            NSApplicationActivationOptions::NSApplicationActivateIgnoringOtherApps,
+        );
+        if let Ok(ns_win_ptr) = window.ns_window() {
+            if !ns_win_ptr.is_null() {
+                let ns_win = ns_win_ptr.cast::<objc2::runtime::AnyObject>();
+                let null_sender: *const objc2::runtime::AnyObject = std::ptr::null();
+                let _: () = objc2::msg_send![ns_win, makeKeyAndOrderFront: null_sender];
+            }
+        }
+    }
+}
+
 pub fn capture_target_window() -> Option<TargetWindowHandle> {
     // SAFETY: Calling AppKit `NSWorkspace.sharedWorkspace.frontmostApplication` on macOS.
     unsafe {
