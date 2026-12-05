@@ -1,0 +1,338 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import {
+  DEFAULT_SETTINGS,
+  type AppSettings,
+  type CommitOutcome,
+  type CommitRequest,
+  type HistoryItem,
+  type IpcErrorPayload,
+  type KeyStatus,
+  type OsPermissionStatus,
+  type ProviderKind,
+  type TranslatePreviewRequest,
+  type TranslateResult,
+  type WindowPosition,
+} from "./types";
+
+export type AppWindowLabel = "floating-bar" | "settings";
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export function getWindowLabel(): AppWindowLabel {
+  if (typeof window !== "undefined") {
+    const params = new URLSearchParams(window.location.search);
+    const paramWindow = params.get("window");
+    if (paramWindow === "settings") {
+      return "settings";
+    }
+    if (paramWindow === "floating-bar") {
+      return "floating-bar";
+    }
+    if (window.location.hash === "#settings") {
+      return "settings";
+    }
+    if (window.location.hash === "#floating-bar") {
+      return "floating-bar";
+    }
+  }
+
+  if (isTauriRuntime()) {
+    try {
+      const label = getCurrentWindow().label;
+      if (label === "settings") {
+        return "settings";
+      }
+    } catch {
+      // Fallback to floating-bar if window metadata is unavailable
+    }
+  }
+
+  return "floating-bar";
+}
+
+// Browser/dev fallback state when running outside Tauri runtime (e.g., `npm run dev` in Chrome)
+let mockSettings: AppSettings = { ...DEFAULT_SETTINGS };
+const mockKeys: Record<ProviderKind, boolean> = {
+  Gemini: false,
+  OpenAiCompat: false,
+};
+let mockHistory: HistoryItem[] = [];
+
+export async function getSettings(): Promise<AppSettings> {
+  if (!isTauriRuntime()) {
+    return { ...mockSettings };
+  }
+  return invoke<AppSettings>("get_settings");
+}
+
+export async function saveSettings(settings: AppSettings): Promise<AppSettings> {
+  if (!isTauriRuntime()) {
+    mockSettings = {
+      ...settings,
+      gemini: { ...settings.gemini },
+      openaiCompat: { ...settings.openaiCompat },
+    };
+    return { ...mockSettings };
+  }
+  return invoke<AppSettings>("save_settings", { settings });
+}
+
+export async function getKeyStatus(provider: ProviderKind): Promise<KeyStatus> {
+  if (!isTauriRuntime()) {
+    return {
+      provider,
+      hasKey: mockKeys[provider],
+      source: mockKeys[provider] ? "keychain" : "none",
+    };
+  }
+  return invoke<KeyStatus>("get_key_status", { provider });
+}
+
+export async function setApiKey(
+  provider: ProviderKind,
+  apiKey: string
+): Promise<KeyStatus> {
+  if (!isTauriRuntime()) {
+    const trimmed = apiKey.trim();
+    mockKeys[provider] = trimmed.length > 0;
+    return {
+      provider,
+      hasKey: mockKeys[provider],
+      source: mockKeys[provider] ? "keychain" : "none",
+    };
+  }
+  return invoke<KeyStatus>("set_api_key", { provider, apiKey });
+}
+
+export async function deleteApiKey(provider: ProviderKind): Promise<KeyStatus> {
+  if (!isTauriRuntime()) {
+    mockKeys[provider] = false;
+    return {
+      provider,
+      hasKey: false,
+      source: "none",
+    };
+  }
+  return invoke<KeyStatus>("delete_api_key", { provider });
+}
+
+export async function testProviderConnection(
+  provider: ProviderKind
+): Promise<TranslateResult> {
+  if (!isTauriRuntime()) {
+    if (provider === "Gemini" && !mockKeys.Gemini) {
+      throw {
+        code: "AUTH_FAILED",
+        message: "No API key configured for Gemini.",
+      } satisfies IpcErrorPayload;
+    }
+    return {
+      translatedText: "Hello",
+      provider,
+      model:
+        provider === "Gemini"
+          ? mockSettings.gemini.model
+          : mockSettings.openaiCompat.model,
+      latencyMs: 120,
+    };
+  }
+  return invoke<TranslateResult>("test_provider_connection", { provider });
+}
+
+export async function translatePreview(
+  req: TranslatePreviewRequest
+): Promise<TranslateResult> {
+  if (!isTauriRuntime()) {
+    return {
+      translatedText: `[${req.targetLang}/${req.tone}] ${req.text}`,
+      provider: mockSettings.activeProvider,
+      model:
+        mockSettings.activeProvider === "Gemini"
+          ? mockSettings.gemini.model
+          : mockSettings.openaiCompat.model,
+      latencyMs: 85,
+    };
+  }
+  return invoke<TranslateResult>("translate_preview", { req });
+}
+
+export async function commitTranslation(
+  req: CommitRequest
+): Promise<CommitOutcome> {
+  if (!isTauriRuntime()) {
+    if (mockSettings.historyEnabled) {
+      mockHistory = [
+        {
+          id: `${Date.now()}`,
+          timestampMs: Date.now(),
+          sourceLang: req.sourceLang,
+          targetLang: req.targetLang,
+          tone: req.tone,
+          sourceText: req.sourceText,
+          translatedText: req.translatedText,
+        },
+        ...mockHistory,
+      ].slice(0, 20);
+    }
+    return {
+      pasted: true,
+      copiedFallback: false,
+      warningMessage: null,
+    };
+  }
+  return invoke<CommitOutcome>("commit_translation", { req });
+}
+
+export async function cancelSession(): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  return invoke<void>("cancel_session");
+}
+
+export async function saveBarPosition(position: WindowPosition): Promise<void> {
+  if (!isTauriRuntime()) {
+    mockSettings = { ...mockSettings, floatingBarPosition: position };
+    return;
+  }
+  return invoke<void>("save_bar_position", { position });
+}
+
+export async function getHistory(): Promise<HistoryItem[]> {
+  if (!isTauriRuntime()) {
+    return [...mockHistory];
+  }
+  return invoke<HistoryItem[]>("get_history");
+}
+
+export async function clearHistory(): Promise<void> {
+  if (!isTauriRuntime()) {
+    mockHistory = [];
+    return;
+  }
+  return invoke<void>("clear_history");
+}
+
+export async function checkOsPermissions(): Promise<OsPermissionStatus> {
+  if (!isTauriRuntime()) {
+    const isMac =
+      typeof navigator !== "undefined" &&
+      /Mac/i.test(navigator.platform || navigator.userAgent);
+    const isWin =
+      typeof navigator !== "undefined" &&
+      /Win/i.test(navigator.platform || navigator.userAgent);
+    return {
+      platform: isMac ? "macos" : isWin ? "windows" : "other",
+      accessibilityGranted: true,
+      canOpenAccessibilitySettings: isMac,
+    };
+  }
+  return invoke<OsPermissionStatus>("check_os_permissions");
+}
+
+export async function openAccessibilitySettings(): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  return invoke<void>("open_accessibility_settings");
+}
+
+export async function openSettingsWindow(): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  return invoke<void>("open_settings_window");
+}
+
+export async function onSessionOpened(
+  handler: (settings: AppSettings) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<AppSettings>("qt://session-opened", (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function onSettingsChanged(
+  handler: (settings: AppSettings) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<AppSettings>("qt://settings-changed", (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function onBarMoved(
+  handler: (position: WindowPosition) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return getCurrentWindow().onMoved(({ payload }) => {
+    handler({ x: payload.x, y: payload.y });
+  });
+}
+
+export function parseIpcError(err: unknown): IpcErrorPayload {
+  if (typeof err === "object" && err !== null) {
+    const record = err as Record<string, unknown>;
+    if (
+      typeof record.code === "string" &&
+      typeof record.message === "string"
+    ) {
+      return { code: record.code, message: record.message };
+    }
+    if (typeof record.message === "string") {
+      try {
+        const parsed = JSON.parse(record.message) as Partial<IpcErrorPayload>;
+        if (
+          typeof parsed.code === "string" &&
+          typeof parsed.message === "string"
+        ) {
+          return { code: parsed.code, message: parsed.message };
+        }
+      } catch {
+        return { code: "UNKNOWN_ERROR", message: record.message };
+      }
+      return { code: "UNKNOWN_ERROR", message: record.message };
+    }
+  }
+
+  if (typeof err === "string") {
+    try {
+      const parsed = JSON.parse(err) as Partial<IpcErrorPayload>;
+      if (
+        typeof parsed.code === "string" &&
+        typeof parsed.message === "string"
+      ) {
+        return { code: parsed.code, message: parsed.message };
+      }
+    } catch {
+      return { code: "UNKNOWN_ERROR", message: err };
+    }
+    return { code: "UNKNOWN_ERROR", message: err };
+  }
+
+  return {
+    code: "UNKNOWN_ERROR",
+    message: "An unexpected error occurred.",
+  };
+}
+
+export function isAuthErrorCode(code: string): boolean {
+  const normalized = code.toLowerCase();
+  return (
+    normalized.includes("auth") ||
+    normalized.includes("key") ||
+    normalized === "unauthorized" ||
+    normalized === "forbidden"
+  );
+}

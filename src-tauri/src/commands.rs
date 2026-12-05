@@ -1,0 +1,103 @@
+use tauri::{AppHandle, State};
+
+use crate::config::{
+    AppSettings, CommitOutcome, CommitRequest, HistoryItem, KeyStatus, OsPermissionStatus,
+    ProviderKind, TranslatePreviewRequest, TranslateResult, WindowPosition,
+};
+use crate::error::AppError;
+use crate::orchestrator::{self, AppState};
+use crate::os_focus;
+
+#[tauri::command]
+pub fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, AppError> {
+    state.current_settings()
+}
+
+#[tauri::command]
+pub fn save_settings(app: AppHandle, settings: AppSettings) -> Result<AppSettings, AppError> {
+    orchestrator::save_settings(&app, settings)
+}
+
+#[tauri::command]
+pub fn get_key_status(
+    state: State<'_, AppState>,
+    provider: ProviderKind,
+) -> Result<KeyStatus, AppError> {
+    orchestrator::get_key_status(&state, provider)
+}
+
+#[tauri::command]
+pub fn set_api_key(
+    state: State<'_, AppState>,
+    provider: ProviderKind,
+    api_key: String,
+) -> Result<KeyStatus, AppError> {
+    orchestrator::set_api_key(&state, provider, &api_key)
+}
+
+#[tauri::command]
+pub fn delete_api_key(
+    state: State<'_, AppState>,
+    provider: ProviderKind,
+) -> Result<KeyStatus, AppError> {
+    orchestrator::delete_api_key(&state, provider)
+}
+
+#[tauri::command]
+pub async fn test_provider_connection(
+    state: State<'_, AppState>,
+    provider: ProviderKind,
+) -> Result<TranslateResult, AppError> {
+    orchestrator::test_provider_connection(&state, provider).await
+}
+
+#[tauri::command]
+pub async fn translate_preview(
+    state: State<'_, AppState>,
+    req: TranslatePreviewRequest,
+) -> Result<TranslateResult, AppError> {
+    orchestrator::translate_preview(&state, req).await
+}
+
+#[tauri::command]
+pub async fn commit_translation(
+    app: AppHandle,
+    req: CommitRequest,
+) -> Result<CommitOutcome, AppError> {
+    orchestrator::commit_translation(&app, req).await
+}
+
+#[tauri::command]
+pub fn cancel_session(app: AppHandle) {
+    orchestrator::cancel_session(&app);
+}
+
+#[tauri::command]
+pub fn save_bar_position(app: AppHandle, position: WindowPosition) -> Result<(), AppError> {
+    orchestrator::save_bar_position(&app, position)
+}
+
+#[tauri::command]
+pub fn get_history(state: State<'_, AppState>) -> Result<Vec<HistoryItem>, AppError> {
+    state.history_store.load()
+}
+
+#[tauri::command]
+pub fn clear_history(state: State<'_, AppState>) -> Result<(), AppError> {
+    state.history_store.clear()
+}
+
+#[tauri::command]
+pub fn check_os_permissions() -> OsPermissionStatus {
+    os_focus::check_os_permissions()
+}
+
+#[tauri::command]
+pub fn open_accessibility_settings() -> Result<(), AppError> {
+    os_focus::open_accessibility_settings()
+}
+
+#[tauri::command]
+pub fn open_settings_window(app: AppHandle) -> Result<(), AppError> {
+    orchestrator::open_settings_window(&app)
+}

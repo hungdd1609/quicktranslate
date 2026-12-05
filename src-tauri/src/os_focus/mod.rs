@@ -1,0 +1,115 @@
+#[cfg(target_os = "macos")]
+pub mod macos;
+pub mod paste;
+#[cfg(target_os = "windows")]
+pub mod windows;
+
+use crate::config::OsPermissionStatus;
+use crate::error::AppError;
+
+/// Platform handle to the foreground application/window captured immediately
+/// when the global hotkey fires (before showing the Floating Translate Bar).
+#[derive(Debug, Clone)]
+pub struct TargetWindowHandle {
+    #[cfg(target_os = "macos")]
+    pub pid: i32,
+    #[cfg(target_os = "macos")]
+    pub bundle_id: Option<String>,
+
+    #[cfg(target_os = "windows")]
+    pub hwnd: isize,
+    #[cfg(target_os = "windows")]
+    pub pid: u32,
+    #[cfg(target_os = "windows")]
+    pub target_elevated: bool,
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    pub _placeholder: (),
+}
+
+/// Captures the currently active foreground window/application, ignoring QuickTranslate itself.
+pub fn capture_target_window() -> Option<TargetWindowHandle> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::capture_target_window()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::capture_target_window()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        None
+    }
+}
+
+/// Restores focus to the previously captured target window/application and verifies
+/// foreground state up to `150 ms`.
+pub fn restore_target_window(handle: &TargetWindowHandle) -> Result<(), AppError> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::restore_target_window(handle)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::restore_target_window(handle)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = handle;
+        Ok(())
+    }
+}
+
+/// Returns `true` if Windows UIPI blocks synthetic paste into an elevated target window.
+pub fn is_uipi_blocked(handle: &TargetWindowHandle) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        windows::is_uipi_blocked(handle)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = handle;
+        false
+    }
+}
+
+/// Queries OS accessibility/paste permissions.
+pub fn check_os_permissions() -> OsPermissionStatus {
+    #[cfg(target_os = "macos")]
+    {
+        OsPermissionStatus {
+            platform: "macos".to_string(),
+            accessibility_granted: macos::is_accessibility_granted(),
+            can_open_accessibility_settings: true,
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        OsPermissionStatus {
+            platform: "windows".to_string(),
+            accessibility_granted: true,
+            can_open_accessibility_settings: false,
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        OsPermissionStatus {
+            platform: "other".to_string(),
+            accessibility_granted: true,
+            can_open_accessibility_settings: false,
+        }
+    }
+}
+
+/// Opens OS Accessibility settings (macOS Privacy & Security -> Accessibility).
+pub fn open_accessibility_settings() -> Result<(), AppError> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::open_accessibility_settings()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(())
+    }
+}

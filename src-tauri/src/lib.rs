@@ -1,0 +1,101 @@
+pub mod clipboard_guard;
+pub mod commands;
+pub mod config;
+pub mod error;
+pub mod orchestrator;
+pub mod os_focus;
+pub mod secrets;
+pub mod telemetry;
+pub mod translator;
+pub mod tray;
+
+use std::sync::Arc;
+
+use tauri::{Manager, WindowEvent};
+use tauri_plugin_autostart::MacosLauncher;
+
+use crate::config::{HistoryStore, SettingsRepository};
+use crate::orchestrator::AppState;
+use crate::secrets::SecretManager;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    telemetry::init_telemetry();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            // Focus Settings window if user tries launching a second instance.
+            let _ = orchestrator::open_settings_window(app);
+        }))
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_store::Builder::default().build())
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .setup(|app| {
+            let config_dir = app.path().app_config_dir()?;
+            let settings_repo = SettingsRepository::new(config_dir.join("settings.json"));
+            let history_store = HistoryStore::new(config_dir.join("history.json"));
+            let secret_manager = Arc::new(SecretManager::os_default());
+
+            let state = AppState::initialize(settings_repo, history_store, secret_manager)
+                .map_err(|e| std::io::Error::other(e.user_message()))?;
+            let initial_settings = state
+                .current_settings()
+                .map_err(|e| std::io::Error::other(e.user_message()))?;
+
+            let tray_handles = tray::init_tray(app.handle(), &initial_settings)
+                .map_err(|e| std::io::Error::other(e.user_message()))?;
+            if let Ok(mut guard) = state.tray_handles.lock() {
+                *guard = Some(tray_handles);
+            }
+
+            app.manage(state);
+
+            if let Err(err) =
+                orchestrator::register_global_shortcut(app.handle(), &initial_settings.hotkey)
+            {
+                tracing::warn!(error = %err.code(), "initial_hotkey_registration_failed");
+            }
+
+            orchestrator::sync_autostart(app.handle(), initial_settings.auto_start_enabled);
+
+            // Keep app running in background tray when user closes Settings window.
+            if let Some(settings_window) = app.get_webview_window("settings") {
+                let win_clone = settings_window.clone();
+                settings_window.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        let _ = win_clone.hide();
+                    }
+                });
+            }
+
+            if let Some(bar_window) = app.get_webview_window("floating-bar") {
+                let _ = bar_window.set_visible_on_all_workspaces(true);
+            }
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_settings,
+            commands::save_settings,
+            commands::get_key_status,
+            commands::set_api_key,
+            commands::delete_api_key,
+            commands::test_provider_connection,
+            commands::translate_preview,
+            commands::commit_translation,
+            commands::cancel_session,
+            commands::save_bar_position,
+            commands::get_history,
+            commands::clear_history,
+            commands::check_os_permissions,
+            commands::open_accessibility_settings,
+            commands::open_settings_window,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running QuickTranslate");
+}

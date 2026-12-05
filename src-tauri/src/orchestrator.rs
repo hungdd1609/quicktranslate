@@ -1,0 +1,568 @@
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition};
+use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::clipboard_guard::{
+    execute_with_clipboard_guard, ClipboardBackend, TauriClipboardBackend,
+    POST_PASTE_RESTORE_DELAY,
+};
+use crate::config::{
+    AppSettings, CommitOutcome, CommitRequest, HistoryItem, HistoryStore, KeyStatus,
+    ProviderKind, SettingsRepository, SourceLanguage, TargetLanguage, Tone, TranslatePreviewRequest,
+    TranslateResult, WindowPosition,
+};
+use crate::error::AppError;
+use crate::os_focus::{self, TargetWindowHandle};
+use crate::secrets::SecretManager;
+use crate::telemetry::SecretText;
+use crate::translator::{
+    build_translator_for_provider, execute_translation, TranslateRequest,
+};
+use crate::tray::{self, TrayMenuHandles};
+
+pub const EVENT_SESSION_OPENED: &str = "qt://session-opened";
+pub const EVENT_SETTINGS_CHANGED: &str = "qt://settings-changed";
+
+pub struct AppState {
+    pub settings_repo: SettingsRepository,
+    pub history_store: HistoryStore,
+    pub secret_manager: Arc<SecretManager>,
+    pub settings: RwLock<AppSettings>,
+    pub active_preview_cancel: Mutex<Option<CancellationToken>>,
+    pub target_window: Mutex<Option<TargetWindowHandle>>,
+    pub active_hotkey: Mutex<Option<String>>,
+    pub tray_handles: Mutex<Option<TrayMenuHandles>>,
+    pub http_client: reqwest::Client,
+}
+
+impl AppState {
+    pub fn initialize(
+        settings_repo: SettingsRepository,
+        history_store: HistoryStore,
+        secret_manager: Arc<SecretManager>,
+    ) -> Result<Self, AppError> {
+        let loaded_settings = settings_repo.load().unwrap_or_else(|err| {
+            tracing::warn!(error = %err.code(), "settings_load_failed_using_defaults");
+            AppSettings::default()
+        });
+
+        let http_client = reqwest::Client::builder()
+            .build()
+            .map_err(|e| AppError::ConfigError(format!("Failed to build HTTP client: {e}")))?;
+
+        Ok(Self {
+            settings_repo,
+            history_store,
+            secret_manager,
+            settings: RwLock::new(loaded_settings),
+            active_preview_cancel: Mutex::new(None),
+            target_window: Mutex::new(None),
+            active_hotkey: Mutex::new(None),
+            tray_handles: Mutex::new(None),
+            http_client,
+        })
+    }
+
+    pub fn current_settings(&self) -> Result<AppSettings, AppError> {
+        self.settings
+            .read()
+            .map(|guard| guard.clone())
+            .map_err(|_| AppError::ConfigError("Settings lock poisoned.".into()))
+    }
+
+    pub fn new_preview_token(&self) -> CancellationToken {
+        let new_token = CancellationToken::new();
+        if let Ok(mut guard) = self.active_preview_cancel.lock() {
+            if let Some(prev) = guard.take() {
+                prev.cancel();
+            }
+            *guard = Some(new_token.clone());
+        }
+        new_token
+    }
+
+    pub fn cancel_active_preview(&self) {
+        if let Ok(mut guard) = self.active_preview_cancel.lock() {
+            if let Some(prev) = guard.take() {
+                prev.cancel();
+            }
+        }
+    }
+
+    pub fn set_target_window(&self, handle: Option<TargetWindowHandle>) {
+        if let Ok(mut guard) = self.target_window.lock() {
+            *guard = handle;
+        }
+    }
+
+    pub fn take_target_window(&self) -> Option<TargetWindowHandle> {
+        self.target_window
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take())
+    }
+}
+
+pub fn register_global_shortcut(app: &AppHandle, hotkey: &str) -> Result<(), AppError> {
+    let shortcut: Shortcut = hotkey.trim().parse().map_err(|_| {
+        AppError::ShortcutConflict(format!("Invalid shortcut combination: '{hotkey}'."))
+    })?;
+
+    let state = app.state::<AppState>();
+    let previous_hotkey = state
+        .active_hotkey
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone());
+
+    if previous_hotkey.as_deref() == Some(hotkey.trim())
+        && app.global_shortcut().is_registered(shortcut)
+    {
+        return Ok(());
+    }
+
+    if let Some(ref prev_str) = previous_hotkey {
+        if let Ok(prev_shortcut) = prev_str.parse::<Shortcut>() {
+            let _ = app.global_shortcut().unregister(prev_shortcut);
+        }
+    }
+
+    if let Err(err) = app.global_shortcut().on_shortcut(shortcut, |app, _s, event| {
+        if event.state == ShortcutState::Pressed {
+            handle_hotkey_pressed(app);
+        }
+    }) {
+        // Attempt to restore previous working shortcut on conflict
+        if let Some(prev_str) = previous_hotkey {
+            if let Ok(prev_shortcut) = prev_str.parse::<Shortcut>() {
+                let _ = app.global_shortcut().on_shortcut(prev_shortcut, |app, _s, event| {
+                    if event.state == ShortcutState::Pressed {
+                        handle_hotkey_pressed(app);
+                    }
+                });
+            }
+        }
+        return Err(AppError::ShortcutConflict(format!(
+            "Global shortcut '{hotkey}' could not be registered ({err}). Choose a different combination."
+        )));
+    }
+
+    if let Ok(mut guard) = state.active_hotkey.lock() {
+        *guard = Some(hotkey.trim().to_string());
+    }
+    Ok(())
+}
+
+pub fn sync_autostart(app: &AppHandle, enabled: bool) {
+    let manager = app.autolaunch();
+    let is_enabled = manager.is_enabled().unwrap_or(false);
+    if enabled && !is_enabled {
+        if let Err(err) = manager.enable() {
+            tracing::warn!(error = %err, "autostart_enable_failed");
+        }
+    } else if !enabled && is_enabled {
+        if let Err(err) = manager.disable() {
+            tracing::warn!(error = %err, "autostart_disable_failed");
+        }
+    }
+}
+
+pub fn handle_hotkey_pressed(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("floating-bar") {
+        if window.is_visible().unwrap_or(false) {
+            cancel_session(app);
+            return;
+        }
+    }
+    show_floating_bar(app, true);
+}
+
+pub fn show_floating_bar(app: &AppHandle, capture_target: bool) {
+    let state = app.state::<AppState>();
+
+    if capture_target {
+        // Capture foreground app BEFORE showing Floating Bar steals focus.
+        let target = os_focus::capture_target_window();
+        state.set_target_window(target);
+    }
+
+    let settings = state.current_settings().unwrap_or_default();
+
+    if let Some(window) = app.get_webview_window("floating-bar") {
+        let _ = window.set_visible_on_all_workspaces(true);
+        position_floating_bar(app, &window, settings.floating_bar_position);
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+
+    let _ = app.emit(EVENT_SESSION_OPENED, &settings);
+}
+
+fn position_floating_bar(
+    app: &AppHandle,
+    window: &tauri::WebviewWindow,
+    saved_position: Option<WindowPosition>,
+) {
+    let monitors = window.available_monitors().unwrap_or_default();
+
+    if let Some(pos) = saved_position {
+        let is_on_screen = monitors.iter().any(|m| {
+            let m_pos = m.position();
+            let m_size = m.size();
+            pos.x >= m_pos.x - 100
+                && pos.x < m_pos.x + m_size.width as i32 - 80
+                && pos.y >= m_pos.y
+                && pos.y < m_pos.y + m_size.height as i32 - 60
+        });
+
+        if is_on_screen || monitors.is_empty() {
+            let _ = window.set_position(PhysicalPosition::new(pos.x, pos.y));
+            return;
+        }
+    }
+
+    let active_monitor = app
+        .cursor_position()
+        .ok()
+        .and_then(|cursor| {
+            monitors.iter().find(|m| {
+                let p = m.position();
+                let s = m.size();
+                cursor.x >= p.x as f64
+                    && cursor.x < (p.x + s.width as i32) as f64
+                    && cursor.y >= p.y as f64
+                    && cursor.y < (p.y + s.height as i32) as f64
+            })
+        })
+        .cloned()
+        .or_else(|| window.current_monitor().ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten());
+
+    if let Some(monitor) = active_monitor {
+        let m_pos = monitor.position();
+        let m_size = monitor.size();
+        let scale = monitor.scale_factor();
+        let win_size = window
+            .outer_size()
+            .unwrap_or(tauri::PhysicalSize::new((620.0 * scale) as u32, (230.0 * scale) as u32));
+        let margin_bottom = (72.0 * scale) as i32;
+
+        let x = m_pos.x + ((m_size.width as i32 - win_size.width as i32) / 2).max(0);
+        let y = (m_pos.y + m_size.height as i32 - win_size.height as i32 - margin_bottom)
+            .max(m_pos.y + 24);
+        let _ = window.set_position(PhysicalPosition::new(x, y));
+    }
+}
+
+pub fn open_settings_window(app: &AppHandle) -> Result<(), AppError> {
+    if let Some(window) = app.get_webview_window("settings") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+    Ok(())
+}
+
+pub fn save_settings(app: &AppHandle, new_settings: AppSettings) -> Result<AppSettings, AppError> {
+    let state = app.state::<AppState>();
+    let previous = state.current_settings()?;
+    let normalized = new_settings.normalized();
+
+    if previous.hotkey != normalized.hotkey {
+        register_global_shortcut(app, &normalized.hotkey)?;
+    }
+
+    let saved = state.settings_repo.save(&normalized)?;
+
+    if previous.auto_start_enabled != saved.auto_start_enabled {
+        sync_autostart(app, saved.auto_start_enabled);
+    }
+
+    {
+        let mut guard = state
+            .settings
+            .write()
+            .map_err(|_| AppError::ConfigError("Settings lock poisoned.".into()))?;
+        *guard = saved.clone();
+    }
+
+    if let Ok(guard) = state.tray_handles.lock() {
+        if let Some(handles) = guard.as_ref() {
+            tray::sync_tray_menu(handles, &saved);
+        }
+    }
+
+    let _ = app.emit(EVENT_SETTINGS_CHANGED, &saved);
+    Ok(saved)
+}
+
+pub fn update_settings_from_tray<F>(app: &AppHandle, mutate: F) -> Result<(), AppError>
+where
+    F: FnOnce(&mut AppSettings),
+{
+    let state = app.state::<AppState>();
+    let mut next = state.current_settings()?;
+    mutate(&mut next);
+    let _ = save_settings(app, next)?;
+    Ok(())
+}
+
+pub fn apply_tray_source_lang(settings: &mut AppSettings, new_source: SourceLanguage) {
+    let old_source = settings.source_lang;
+    settings.source_lang = new_source;
+    if let Some(same_target) = new_source.as_target() {
+        if same_target == settings.target_lang {
+            settings.target_lang = old_source.as_target().unwrap_or(match same_target {
+                TargetLanguage::En => TargetLanguage::Vi,
+                _ => TargetLanguage::En,
+            });
+        }
+    }
+}
+
+pub fn apply_tray_target_lang(settings: &mut AppSettings, new_target: TargetLanguage) {
+    let old_target = settings.target_lang;
+    settings.target_lang = new_target;
+    if settings.source_lang != SourceLanguage::Auto
+        && settings.source_lang.as_target() == Some(new_target)
+    {
+        settings.source_lang = old_target.as_source();
+    }
+}
+
+pub fn apply_tray_tone(settings: &mut AppSettings, new_tone: Tone) {
+    settings.tone = new_tone;
+}
+
+pub fn save_bar_position(app: &AppHandle, position: WindowPosition) -> Result<(), AppError> {
+    let state = app.state::<AppState>();
+    let mut next = state.current_settings()?;
+    next.floating_bar_position = Some(position);
+    let saved = state.settings_repo.save(&next)?;
+    if let Ok(mut guard) = state.settings.write() {
+        *guard = saved;
+    }
+    Ok(())
+}
+
+pub fn get_key_status(state: &AppState, provider: ProviderKind) -> Result<KeyStatus, AppError> {
+    state.secret_manager.get_key_status(provider)
+}
+
+pub fn set_api_key(
+    state: &AppState,
+    provider: ProviderKind,
+    api_key: &str,
+) -> Result<KeyStatus, AppError> {
+    state.secret_manager.set_key(provider, api_key)
+}
+
+pub fn delete_api_key(state: &AppState, provider: ProviderKind) -> Result<KeyStatus, AppError> {
+    state.secret_manager.delete_key(provider)
+}
+
+pub async fn test_provider_connection(
+    state: &AppState,
+    provider: ProviderKind,
+) -> Result<TranslateResult, AppError> {
+    let settings = state.current_settings()?;
+    let translator =
+        build_translator_for_provider(provider, &settings, &state.secret_manager, &state.http_client)?;
+    let resp = translator.health_check().await?;
+    Ok(resp.into_ipc_result())
+}
+
+pub async fn translate_preview(
+    state: &AppState,
+    req: TranslatePreviewRequest,
+) -> Result<TranslateResult, AppError> {
+    let token = state.new_preview_token();
+    let settings = state.current_settings()?;
+    let translator = build_translator_for_provider(
+        settings.active_provider,
+        &settings,
+        &state.secret_manager,
+        &state.http_client,
+    )?;
+
+    let translate_req = TranslateRequest {
+        request_id: Uuid::new_v4(),
+        text: SecretText::new(req.text),
+        source_lang: req.source_lang,
+        target_lang: req.target_lang,
+        tone: req.tone,
+        max_input_chars: settings.max_input_chars,
+    };
+
+    let resp = execute_translation(translator.as_ref(), translate_req, token).await?;
+    Ok(resp.into_ipc_result())
+}
+
+pub async fn commit_translation(
+    app: &AppHandle,
+    req: CommitRequest,
+) -> Result<CommitOutcome, AppError> {
+    let state = app.state::<AppState>();
+    state.cancel_active_preview();
+
+    if req.translated_text.trim().is_empty() {
+        return Err(AppError::InputEmpty);
+    }
+
+    let settings = state.current_settings()?;
+    let clipboard_backend = TauriClipboardBackend::new(app.clone());
+    let permissions = os_focus::check_os_permissions();
+
+    if !permissions.accessibility_granted {
+        clipboard_backend.write_text(&req.translated_text)?;
+        record_commit_history(&state.history_store, settings.history_enabled, &req);
+        return Ok(CommitOutcome {
+            pasted: false,
+            copied_fallback: true,
+            warning_message: Some(
+                "Accessibility permission is required to auto-paste. Translation copied to clipboard — press Cmd+V to paste, or grant Accessibility access in System Settings."
+                    .into(),
+            ),
+        });
+    }
+
+    let target_window = state.take_target_window();
+    if let Some(ref handle) = target_window {
+        if os_focus::is_uipi_blocked(handle) {
+            clipboard_backend.write_text(&req.translated_text)?;
+            record_commit_history(&state.history_store, settings.history_enabled, &req);
+            return Ok(CommitOutcome {
+                pasted: false,
+                copied_fallback: true,
+                warning_message: Some(
+                    "Target window is running as Administrator — press Ctrl+V manually to paste."
+                        .into(),
+                ),
+            });
+        }
+    }
+
+    if let Some(window) = app.get_webview_window("floating-bar") {
+        let _ = window.hide();
+    }
+
+    let paste_res = execute_with_clipboard_guard(
+        &clipboard_backend,
+        &req.translated_text,
+        POST_PASTE_RESTORE_DELAY,
+        || async {
+            if let Some(ref handle) = target_window {
+                os_focus::restore_target_window(handle)?;
+            }
+            os_focus::paste::simulate_paste().await
+        },
+    )
+    .await;
+
+    match paste_res {
+        Ok(()) => {
+            record_commit_history(&state.history_store, settings.history_enabled, &req);
+            Ok(CommitOutcome {
+                pasted: true,
+                copied_fallback: false,
+                warning_message: None,
+            })
+        }
+        Err(err) => {
+            // Preserve user's draft in Floating Bar and keep target handle for retry.
+            state.set_target_window(target_window);
+            if let Some(window) = app.get_webview_window("floating-bar") {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+            Err(err)
+        }
+    }
+}
+
+pub fn cancel_session(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.cancel_active_preview();
+    let target = state.take_target_window();
+
+    if let Some(window) = app.get_webview_window("floating-bar") {
+        let _ = window.hide();
+    }
+
+    if let Some(ref handle) = target {
+        let _ = os_focus::restore_target_window(handle);
+    }
+}
+
+fn record_commit_history(store: &HistoryStore, history_enabled: bool, req: &CommitRequest) {
+    if !history_enabled {
+        return;
+    }
+    let timestamp_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+
+    let item = HistoryItem {
+        id: Uuid::new_v4().to_string(),
+        timestamp_ms,
+        source_lang: req.source_lang,
+        target_lang: req.target_lang,
+        tone: req.tone,
+        source_text: req.source_text.clone(),
+        translated_text: req.translated_text.clone(),
+    };
+
+    if let Err(err) = store.record_if_enabled(history_enabled, item) {
+        tracing::warn!(error = %err.code(), "history_record_failed");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_source_swap_prevents_identical_explicit_pair() {
+        let mut settings = AppSettings::default(); // Vi -> En
+        apply_tray_source_lang(&mut settings, SourceLanguage::En);
+        assert_eq!(settings.source_lang, SourceLanguage::En);
+        assert_eq!(settings.target_lang, TargetLanguage::Vi);
+    }
+
+    #[test]
+    fn tray_target_swap_prevents_identical_explicit_pair() {
+        let mut settings = AppSettings::default(); // Vi -> En
+        apply_tray_target_lang(&mut settings, SourceLanguage::Vi.as_target().unwrap());
+        assert_eq!(settings.source_lang, SourceLanguage::En);
+        assert_eq!(settings.target_lang, TargetLanguage::Vi);
+    }
+
+    #[test]
+    fn new_preview_token_cancels_previous_token() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = AppState::initialize(
+            SettingsRepository::new(dir.path().join("settings.json")),
+            HistoryStore::new(dir.path().join("history.json")),
+            Arc::new(SecretManager::new(
+                Arc::new(crate::secrets::InMemorySecretStore::default()),
+                Arc::new(crate::secrets::InMemoryEnvLookup::default()),
+            )),
+        )
+        .expect("init state");
+
+        let first = state.new_preview_token();
+        assert!(!first.is_cancelled());
+        let second = state.new_preview_token();
+        assert!(first.is_cancelled());
+        assert!(!second.is_cancelled());
+
+        state.cancel_active_preview();
+        assert!(second.is_cancelled());
+    }
+}
