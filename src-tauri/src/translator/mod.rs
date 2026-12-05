@@ -72,14 +72,34 @@ pub trait Translator: Send + Sync {
     }
 }
 
+/// Returns `true` when running inside a packaged macOS `.app` bundle that accidentally
+/// inherited an ephemeral IDE tool-runner localhost proxy (`ANTIGRAVITY_SOURCE_METADATA`).
+fn has_ephemeral_ide_proxy() -> bool {
+    if std::env::var_os("ANTIGRAVITY_SOURCE_METADATA").is_none() {
+        return false;
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.to_str().map(|s| s.contains(".app/Contents/MacOS/")))
+        .unwrap_or(false)
+}
+
 /// Builds a hardened `reqwest::Client` that never follows HTTP redirects (`Policy::none()`)
 /// so an `https://` provider cannot redirect to `http://` or internal SSRF targets.
 pub fn build_http_client(no_proxy: bool, https_only: bool) -> Result<reqwest::Client, AppError> {
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .https_only(https_only);
-    if no_proxy {
+    if no_proxy || has_ephemeral_ide_proxy() {
         builder = builder.no_proxy();
+    }
+    #[cfg(unix)]
+    if let Ok(pem_bytes) = std::fs::read("/etc/ssl/cert.pem") {
+        if let Ok(certs) = reqwest::Certificate::from_pem_bundle(&pem_bytes) {
+            for cert in certs {
+                builder = builder.add_root_certificate(cert);
+            }
+        }
     }
     builder
         .build()

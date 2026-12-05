@@ -46,6 +46,7 @@ struct CFRange {
 }
 
 const K_CG_HID_EVENT_TAP: u32 = 0;
+const K_CG_SESSION_EVENT_TAP: u32 = 1;
 const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
 const K_CG_EVENT_TAP_OPTION_DEFAULT: u32 = 0;
 
@@ -453,10 +454,11 @@ pub fn start(app: AppHandle, state: Arc<InputWatcherState>) {
                 });
                 let ctx_ptr = Box::into_raw(ctx);
 
-                // SAFETY: Installs active CGEventTap on current thread's CFRunLoop.
-                let tap = unsafe {
+                // SAFETY: Installs active CGEventTap on current user GUI session (compatible with
+                // Karabiner-Elements and macOS Device Control / Accessibility), falling back to HID tap.
+                let mut tap = unsafe {
                     CGEventTapCreate(
-                        K_CG_HID_EVENT_TAP,
+                        K_CG_SESSION_EVENT_TAP,
                         K_CG_HEAD_INSERT_EVENT_TAP,
                         K_CG_EVENT_TAP_OPTION_DEFAULT,
                         mask,
@@ -464,6 +466,18 @@ pub fn start(app: AppHandle, state: Arc<InputWatcherState>) {
                         ctx_ptr.cast::<c_void>(),
                     )
                 };
+                if tap.is_null() {
+                    tap = unsafe {
+                        CGEventTapCreate(
+                            K_CG_HID_EVENT_TAP,
+                            K_CG_HEAD_INSERT_EVENT_TAP,
+                            K_CG_EVENT_TAP_OPTION_DEFAULT,
+                            mask,
+                            event_tap_callback,
+                            ctx_ptr.cast::<c_void>(),
+                        )
+                    };
+                }
 
                 if tap.is_null() {
                     // Reclaim context cleanly and retry once permissions are granted.
