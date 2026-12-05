@@ -4,6 +4,7 @@ import {
   cancelSession,
   commitTranslation,
   copyTextToClipboard,
+  formatShortcutDisplay,
   getSettings,
   isAuthErrorCode,
   onAppendCapturedText,
@@ -678,6 +679,9 @@ export function FloatingBar() {
     Boolean(warning) && /accessibility/i.test(warning ?? "");
   const isAutoMode = settings.autoInterceptEnabled;
   const isGoogleFree = settings.activeProvider === "GoogleFree";
+  const toggleModeShortcut = formatShortcutDisplay(
+    settings.toggleModeHotkey || "CommandOrControl+;"
+  );
 
   return (
     <div className="floating-bar-root">
@@ -701,15 +705,17 @@ export function FloatingBar() {
             aria-pressed={isAutoMode}
             title={
               isAutoMode
-                ? "Đang BẬT: Tự bắt ký tự khi gõ vào ô input & bấm Enter để tự điền"
-                : "Đang TẮT: Gõ trực tiếp trên QuickTranslate & Copy vào ô cần nhập"
+                ? `Đang BẬT (${toggleModeShortcut}): Tự bắt ký tự khi gõ vào ô input & bấm Enter để tự điền`
+                : `Đang TẮT (${toggleModeShortcut}): Gõ trực tiếp trên QuickTranslate & Copy vào ô cần nhập`
             }
             onClick={() => {
               void handleToggleAutoIntercept();
             }}
           >
             <span className="fb-mode-dot" aria-hidden="true" />
-            {isAutoMode ? "ON • Tự điền" : "OFF • Copy thủ công"}
+            {isAutoMode
+              ? `ON • Tự điền (${toggleModeShortcut})`
+              : `OFF • Copy thủ công (${toggleModeShortcut})`}
           </button>
 
           <div className="fb-lang-group">

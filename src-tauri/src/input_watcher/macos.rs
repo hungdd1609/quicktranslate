@@ -1,16 +1,17 @@
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use objc2_app_kit::NSWorkspace;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::input_watcher::{
-    is_non_printable_macos_keycode, InputWatcherState, ACTIVATION_BUFFER_MS,
+    is_non_printable_macos_keycode, should_ignore_leading_char, InputWatcherState,
+    ACTIVATION_BUFFER_MS,
 };
 use crate::orchestrator;
 
@@ -96,6 +97,12 @@ extern "C" {
         element: AXUIElementRef,
         attribute: CFStringRef,
         value: CFTypeRef,
+    ) -> i32;
+    fn AXUIElementSetMessagingTimeout(element: AXUIElementRef, timeout_in_seconds: f32) -> i32;
+    fn AXUIElementIsAttributeSettable(
+        element: AXUIElementRef,
+        attribute: CFStringRef,
+        settable: *mut bool,
     ) -> i32;
 }
 
@@ -225,6 +232,18 @@ fn frontmost_pid() -> Option<i32> {
     })
 }
 
+fn is_ax_attribute_settable(element: AXUIElementRef, attr_name: &str) -> bool {
+    let Some(attr) = make_cf_string(attr_name) else {
+        return false;
+    };
+    let mut settable = false;
+    // SAFETY: `element` and `attr.0` are valid CF/AX refs.
+    let err = unsafe {
+        AXUIElementIsAttributeSettable(element, attr.0 as CFStringRef, &mut settable)
+    };
+    err == K_AX_ERROR_SUCCESS && settable
+}
+
 fn is_element_editable(el: AXUIElementRef) -> Option<bool> {
     if let Some(subrole) = copy_ax_attribute(el, "AXSubrole").and_then(|v| cf_as_string(&v)) {
         if subrole == "AXSecureTextField" {
@@ -232,9 +251,10 @@ fn is_element_editable(el: AXUIElementRef) -> Option<bool> {
         }
     }
 
-    if let Some(role) = copy_ax_attribute(el, "AXRole").and_then(|v| cf_as_string(&v)) {
+    let role = copy_ax_attribute(el, "AXRole").and_then(|v| cf_as_string(&v));
+    if let Some(ref role_str) = role {
         if matches!(
-            role.as_str(),
+            role_str.as_str(),
             "AXTextField" | "AXTextArea" | "AXSearchField" | "AXComboBox"
         ) {
             return Some(true);
@@ -243,6 +263,17 @@ fn is_element_editable(el: AXUIElementRef) -> Option<bool> {
 
     if let Some(editable) = copy_ax_attribute(el, "AXEditable").and_then(|v| cf_as_bool(&v)) {
         if editable {
+            return Some(true);
+        }
+    }
+
+    if !matches!(
+        role.as_deref(),
+        Some("AXWebArea" | "AXWindow" | "AXApplication" | "AXScrollArea")
+    ) {
+        let value_settable = is_ax_attribute_settable(el, "AXValue");
+        let _range_settable = is_ax_attribute_settable(el, "AXSelectedTextRange");
+        if value_settable {
             return Some(true);
         }
     }
@@ -257,12 +288,18 @@ fn is_editable_input_focused() -> bool {
         return false;
     };
 
+    // Cap IPC wait to 50ms so a busy target app never stalls the CGEventTap callback.
+    // SAFETY: `sys_guard.0` is a valid system-wide AXUIElementRef.
+    unsafe {
+        let _ = AXUIElementSetMessagingTimeout(sys_guard.0 as AXUIElementRef, 0.05);
+    }
+
     let mut current_guard =
         copy_ax_attribute(sys_guard.0 as AXUIElementRef, "AXFocusedUIElement");
 
-    // Walk up to 4 ancestor levels so rich `contenteditable` editors (WhatsApp Web, Teams,
-    // Gmail, Slack, Jira, Notion) whose focused node is an inner paragraph/span are detected.
-    for _ in 0..4 {
+    // Walk up to 10 ancestor levels so nested rich `contenteditable` editors (WhatsApp Web,
+    // Teams, Gmail, Slack, Jira, Notion) are reliably detected.
+    for _ in 0..10 {
         let Some(guard) = current_guard else {
             break;
         };
@@ -280,6 +317,7 @@ struct TapContext {
     app: AppHandle,
     state: Arc<InputWatcherState>,
     tap: AtomicPtr<c_void>,
+    last_external_pid: AtomicI32,
     ax_tx: SyncSender<i32>,
 }
 
@@ -320,6 +358,7 @@ fn handle_event(ctx: &TapContext, event_type: u32, event: CGEventRef) -> CGEvent
         if let Some(pid) = frontmost_pid() {
             let own_pid = std::process::id() as i32;
             if pid != own_pid {
+                ctx.last_external_pid.store(pid, Ordering::Relaxed);
                 let _ = ctx.ax_tx.try_send(pid);
             }
         }
@@ -335,13 +374,18 @@ fn handle_event(ctx: &TapContext, event_type: u32, event: CGEventRef) -> CGEvent
     }
 
     let own_pid = std::process::id() as i32;
-    if frontmost_pid() == Some(own_pid) {
+    let active_pid = frontmost_pid();
+    if active_pid == Some(own_pid) {
         ctx.state.activating_until_ms.store(0, Ordering::Relaxed);
         return event;
     }
 
-    if ctx.state.bypass_until_next_click.load(Ordering::Relaxed) {
-        return event;
+    if let Some(pid) = active_pid {
+        let prev = ctx.last_external_pid.swap(pid, Ordering::Relaxed);
+        if prev != pid {
+            ctx.state.clear_bypass();
+            let _ = ctx.ax_tx.try_send(pid);
+        }
     }
 
     // SAFETY: `event` is a valid CGEventRef for `K_CG_EVENT_KEY_DOWN`.
@@ -357,7 +401,17 @@ fn handle_event(ctx: &TapContext, event_type: u32, event: CGEventRef) -> CGEvent
 
     // SAFETY: `event` is a valid keyboard CGEventRef.
     let keycode = unsafe { CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) };
+    if matches!(keycode, 36 | 76 | 48) {
+        // Submitting a chat message (Return/Keypad Enter) or moving fields (Tab)
+        // clears any Esc bypass so the next message triggers normally.
+        ctx.state.clear_bypass();
+        return event;
+    }
     if is_non_printable_macos_keycode(keycode) {
+        return event;
+    }
+
+    if ctx.state.bypass_until_next_click.load(Ordering::Relaxed) {
         return event;
     }
 
@@ -392,7 +446,23 @@ fn handle_event(ctx: &TapContext, event_type: u32, event: CGEventRef) -> CGEvent
         return ptr::null_mut();
     }
 
-    if !ctx.state.bar_visible.load(Ordering::Relaxed) && is_editable_input_focused() {
+    // Self-healing guard: if an external app is frontmost and activation window elapsed,
+    // `bar_visible` must never stay stuck `true`.
+    if ctx.state.bar_visible.load(Ordering::Relaxed) {
+        ctx.state.set_bar_visible(false);
+        let app_clone = ctx.app.clone();
+        let _ = ctx.app.run_on_main_thread(move || {
+            if let Some(w) = app_clone.get_webview_window("floating-bar") {
+                let _ = w.hide();
+            }
+        });
+    }
+
+    if should_ignore_leading_char(&captured_text, keycode) {
+        return event;
+    }
+
+    if is_editable_input_focused() {
         ctx.state
             .activating_until_ms
             .store(now.saturating_add(ACTIVATION_BUFFER_MS), Ordering::Relaxed);
@@ -463,6 +533,7 @@ pub fn start(app: AppHandle, state: Arc<InputWatcherState>) {
                     app: app.clone(),
                     state: Arc::clone(&state),
                     tap: AtomicPtr::new(ptr::null_mut()),
+                    last_external_pid: AtomicI32::new(0),
                     ax_tx: ax_tx.clone(),
                 });
                 let ctx_ptr = Box::into_raw(ctx);

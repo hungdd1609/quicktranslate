@@ -39,6 +39,7 @@ pub struct AppState {
     pub active_preview_cancel: Mutex<Option<CancellationToken>>,
     pub target_window: Mutex<Option<TargetWindowHandle>>,
     pub active_hotkey: Mutex<Option<String>>,
+    pub active_toggle_hotkey: Mutex<Option<String>>,
     pub tray_handles: Mutex<Option<TrayMenuHandles>>,
     pub input_watcher: Arc<InputWatcherState>,
     pub http_client: reqwest::Client,
@@ -66,6 +67,7 @@ impl AppState {
             active_preview_cancel: Mutex::new(None),
             target_window: Mutex::new(None),
             active_hotkey: Mutex::new(None),
+            active_toggle_hotkey: Mutex::new(None),
             tray_handles: Mutex::new(None),
             input_watcher,
             http_client,
@@ -112,41 +114,87 @@ impl AppState {
     }
 }
 
-pub fn register_global_shortcut(app: &AppHandle, hotkey: &str) -> Result<(), AppError> {
-    let shortcut: Shortcut = hotkey.trim().parse().map_err(|_| {
-        AppError::ShortcutConflict(format!("Invalid shortcut combination: '{hotkey}'."))
-    })?;
+/// Normalizes punctuation key tokens so strings like `"CommandOrControl+;"` parse
+/// cleanly into `tauri_plugin_global_shortcut::Shortcut`.
+pub fn normalize_shortcut_str(raw: &str) -> String {
+    raw.trim()
+        .split('+')
+        .map(|part| {
+            let token = part.trim();
+            match token {
+                ";" => "Semicolon",
+                "'" => "Quote",
+                "." => "Period",
+                "," => "Comma",
+                "/" => "Slash",
+                "\\" => "Backslash",
+                "`" => "Backquote",
+                "-" => "Minus",
+                "=" => "Equal",
+                "[" => "BracketLeft",
+                "]" => "BracketRight",
+                other => other,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
 
-    let state = app.state::<AppState>();
-    let previous_hotkey = state
-        .active_hotkey
-        .lock()
-        .ok()
-        .and_then(|guard| guard.clone());
+pub fn parse_shortcut(raw: &str) -> Result<Shortcut, AppError> {
+    let normalized = normalize_shortcut_str(raw);
+    normalized.parse::<Shortcut>().map_err(|_| {
+        AppError::ShortcutConflict(format!("Invalid shortcut combination: '{raw}'."))
+    })
+}
 
-    if previous_hotkey.as_deref() == Some(hotkey.trim())
+pub fn ensure_distinct_hotkeys(bar_hotkey: &str, toggle_hotkey: &str) -> Result<(), AppError> {
+    let s1 = parse_shortcut(bar_hotkey)?;
+    let s2 = parse_shortcut(toggle_hotkey)?;
+    if s1 == s2 {
+        return Err(AppError::ShortcutConflict(
+            "Floating Bar hotkey and ON/OFF Toggle hotkey cannot be the same.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn swap_shortcut_registration<F>(
+    app: &AppHandle,
+    slot: &Mutex<Option<String>>,
+    hotkey: &str,
+    handler: F,
+) -> Result<(), AppError>
+where
+    F: Fn(&AppHandle) + Send + Sync + 'static + Clone,
+{
+    let normalized_str = normalize_shortcut_str(hotkey);
+    let shortcut = parse_shortcut(hotkey)?;
+
+    let previous_hotkey = slot.lock().ok().and_then(|guard| guard.clone());
+    if previous_hotkey.as_deref() == Some(normalized_str.as_str())
         && app.global_shortcut().is_registered(shortcut)
     {
         return Ok(());
     }
 
     if let Some(ref prev_str) = previous_hotkey {
-        if let Ok(prev_shortcut) = prev_str.parse::<Shortcut>() {
+        if let Ok(prev_shortcut) = parse_shortcut(prev_str) {
             let _ = app.global_shortcut().unregister(prev_shortcut);
         }
     }
 
-    if let Err(err) = app.global_shortcut().on_shortcut(shortcut, |app, _s, event| {
+    let handler_for_new = handler.clone();
+    if let Err(err) = app.global_shortcut().on_shortcut(shortcut, move |app, _s, event| {
         if event.state == ShortcutState::Pressed {
-            handle_hotkey_pressed(app);
+            handler_for_new(app);
         }
     }) {
-        // Attempt to restore previous working shortcut on conflict
         if let Some(prev_str) = previous_hotkey {
-            if let Ok(prev_shortcut) = prev_str.parse::<Shortcut>() {
-                let _ = app.global_shortcut().on_shortcut(prev_shortcut, |app, _s, event| {
+            if let Ok(prev_shortcut) = parse_shortcut(&prev_str) {
+                let handler_for_prev = handler;
+                let _ = app.global_shortcut().on_shortcut(prev_shortcut, move |app, _s, event| {
                     if event.state == ShortcutState::Pressed {
-                        handle_hotkey_pressed(app);
+                        handler_for_prev(app);
                     }
                 });
             }
@@ -156,10 +204,25 @@ pub fn register_global_shortcut(app: &AppHandle, hotkey: &str) -> Result<(), App
         )));
     }
 
-    if let Ok(mut guard) = state.active_hotkey.lock() {
-        *guard = Some(hotkey.trim().to_string());
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some(normalized_str);
     }
     Ok(())
+}
+
+pub fn register_global_shortcut(app: &AppHandle, hotkey: &str) -> Result<(), AppError> {
+    let state = app.state::<AppState>();
+    swap_shortcut_registration(app, &state.active_hotkey, hotkey, handle_hotkey_pressed)
+}
+
+pub fn register_toggle_mode_shortcut(app: &AppHandle, hotkey: &str) -> Result<(), AppError> {
+    let state = app.state::<AppState>();
+    swap_shortcut_registration(
+        app,
+        &state.active_toggle_hotkey,
+        hotkey,
+        handle_toggle_mode_hotkey,
+    )
 }
 
 pub fn sync_autostart(app: &AppHandle, enabled: bool) {
@@ -186,6 +249,32 @@ pub fn handle_hotkey_pressed(app: &AppHandle) {
     show_floating_bar(app, true);
 }
 
+pub fn handle_toggle_mode_hotkey(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let mut next = state.current_settings().unwrap_or_default();
+    let next_enabled = !next.auto_intercept_enabled;
+    next.auto_intercept_enabled = next_enabled;
+
+    if let Err(err) = save_settings(app, next) {
+        tracing::warn!(error = %err.code(), "toggle_mode_hotkey_save_failed");
+        return;
+    }
+
+    // Never open or steal focus when toggling via global hotkey; if the Floating Bar
+    // was open while switching ON -> OFF, hide it and restore focus to target_window.
+    if let Some(window) = app.get_webview_window("floating-bar") {
+        if window.is_visible().unwrap_or(false) {
+            let _ = window.hide();
+            state.input_watcher.set_bar_visible(false);
+            if !next_enabled {
+                if let Some(handle) = state.take_target_window() {
+                    let _ = os_focus::restore_target_window(&handle);
+                }
+            }
+        }
+    }
+}
+
 pub fn show_floating_bar(app: &AppHandle, capture_target: bool) {
     let state = app.state::<AppState>();
 
@@ -200,13 +289,18 @@ pub fn show_floating_bar(app: &AppHandle, capture_target: bool) {
 
     let settings = state.current_settings().unwrap_or_default();
 
+    state.input_watcher.activating_until_ms.store(
+        crate::input_watcher::InputWatcherState::now_ms().saturating_add(300),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    state.input_watcher.set_bar_visible(true);
+
     if let Some(window) = app.get_webview_window("floating-bar") {
         os_focus::configure_floating_panel(&window);
         position_floating_bar(app, &window, settings.floating_bar_position, None);
         os_focus::activate_own_window(&window);
     }
 
-    state.input_watcher.set_bar_visible(true);
     let payload = SessionOpenedPayload {
         settings,
         initial_text: String::new(),
@@ -358,8 +452,20 @@ pub fn save_settings(app: &AppHandle, new_settings: AppSettings) -> Result<AppSe
     let previous = state.current_settings()?;
     let normalized = new_settings.normalized();
 
-    if previous.hotkey != normalized.hotkey {
+    ensure_distinct_hotkeys(&normalized.hotkey, &normalized.toggle_mode_hotkey)?;
+
+    let hotkey_changed = previous.hotkey != normalized.hotkey;
+    if hotkey_changed {
         register_global_shortcut(app, &normalized.hotkey)?;
+    }
+
+    if previous.toggle_mode_hotkey != normalized.toggle_mode_hotkey {
+        if let Err(err) = register_toggle_mode_shortcut(app, &normalized.toggle_mode_hotkey) {
+            if hotkey_changed {
+                let _ = register_global_shortcut(app, &previous.hotkey);
+            }
+            return Err(err);
+        }
     }
 
     let saved = state.settings_repo.save(&normalized)?;
@@ -715,5 +821,30 @@ mod tests {
 
         state.cancel_active_preview();
         assert!(second.is_cancelled());
+    }
+
+    #[test]
+    fn normalize_and_parse_shortcuts_handles_punctuation_and_rejects_duplicates() {
+        assert_eq!(
+            normalize_shortcut_str("CommandOrControl+;"),
+            "CommandOrControl+Semicolon"
+        );
+        assert_eq!(
+            normalize_shortcut_str("CommandOrControl+'"),
+            "CommandOrControl+Quote"
+        );
+        assert_eq!(
+            normalize_shortcut_str("CommandOrControl+E"),
+            "CommandOrControl+E"
+        );
+
+        assert!(parse_shortcut("CommandOrControl+;").is_ok());
+        assert!(parse_shortcut("CommandOrControl+'").is_ok());
+        assert!(parse_shortcut("CommandOrControl+E").is_ok());
+
+        let dup = ensure_distinct_hotkeys("CommandOrControl+;", "CommandOrControl+Semicolon");
+        assert!(matches!(dup, Err(AppError::ShortcutConflict(_))));
+
+        assert!(ensure_distinct_hotkeys("CommandOrControl+Alt+T", "CommandOrControl+;").is_ok());
     }
 }

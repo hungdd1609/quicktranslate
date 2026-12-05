@@ -76,6 +76,12 @@ pub fn is_non_printable_macos_keycode(keycode: i64) -> bool {
     )
 }
 
+/// Returns `true` for a leading space or whitespace-only character so typing a space
+/// between pasted sentences passes straight into the target textbox untouched.
+pub fn should_ignore_leading_char(text: &str, macos_keycode: i64) -> bool {
+    macos_keycode == 49 || text.chars().all(|c| c.is_whitespace())
+}
+
 /// Starts the platform background input-watcher if supported.
 pub fn start(app: AppHandle, state: Arc<InputWatcherState>) {
     #[cfg(target_os = "macos")]
@@ -117,5 +123,15 @@ mod tests {
         assert!(!state.enabled.load(Ordering::Relaxed));
         assert!(!state.bypass_until_next_click.load(Ordering::Relaxed));
         assert_eq!(state.activating_until_ms.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn leading_space_and_whitespace_are_ignored_before_sentence_start() {
+        assert!(should_ignore_leading_char(" ", 49));
+        assert!(should_ignore_leading_char(" ", 0));
+        assert!(should_ignore_leading_char("\t", 48));
+        assert!(!should_ignore_leading_char("x", 7));
+        assert!(!should_ignore_leading_char("đ", 2));
+        assert!(!should_ignore_leading_char("1", 18));
     }
 }

@@ -67,6 +67,13 @@ pub fn run() {
                 tracing::warn!(error = %err.code(), "initial_hotkey_registration_failed");
             }
 
+            if let Err(err) = orchestrator::register_toggle_mode_shortcut(
+                app.handle(),
+                &initial_settings.toggle_mode_hotkey,
+            ) {
+                tracing::warn!(error = %err.code(), "initial_toggle_hotkey_registration_failed");
+            }
+
             orchestrator::sync_autostart(app.handle(), initial_settings.auto_start_enabled);
 
             // Keep app running in background tray when user closes Settings window.
@@ -83,11 +90,34 @@ pub fn run() {
             if let Some(bar_window) = app.get_webview_window("floating-bar") {
                 os_focus::configure_floating_panel(&bar_window);
                 let app_handle = app.handle().clone();
-                bar_window.on_window_event(move |event| {
-                    if let WindowEvent::CloseRequested { api, .. } = event {
+                let bar_win_clone = bar_window.clone();
+                bar_window.on_window_event(move |event| match event {
+                    WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
                         orchestrator::cancel_session(&app_handle);
                     }
+                    WindowEvent::Focused(false) => {
+                        let state = app_handle.state::<AppState>();
+                        let auto_on = state
+                            .current_settings()
+                            .map(|s| s.auto_intercept_enabled)
+                            .unwrap_or(true);
+                        let now = crate::input_watcher::InputWatcherState::now_ms();
+                        let activating_until = state
+                            .input_watcher
+                            .activating_until_ms
+                            .load(std::sync::atomic::Ordering::Relaxed);
+                        // Only auto-hide if focus moved to an external app (never hide when
+                        // opening native <select> popups or Settings inside QuickTranslate).
+                        if auto_on
+                            && now >= activating_until
+                            && os_focus::capture_target_window().is_some()
+                        {
+                            let _ = bar_win_clone.hide();
+                            state.input_watcher.set_bar_visible(false);
+                        }
+                    }
+                    _ => {}
                 });
             }
 

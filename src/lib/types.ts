@@ -20,6 +20,7 @@ export interface WindowPosition {
 export interface AppSettings {
   schemaVersion: number;
   hotkey: string;
+  toggleModeHotkey: string;
   autoInterceptEnabled: boolean;
   sourceLang: SourceLanguage;
   targetLang: TargetLanguage;
@@ -125,6 +126,7 @@ export const TONE_LABELS: Record<Tone, string> = {
 export const DEFAULT_SETTINGS: AppSettings = {
   schemaVersion: 2,
   hotkey: "CommandOrControl+Alt+T",
+  toggleModeHotkey: "CommandOrControl+;",
   autoInterceptEnabled: true,
   sourceLang: "Vi",
   targetLang: "En",

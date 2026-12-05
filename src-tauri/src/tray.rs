@@ -45,11 +45,38 @@ pub struct TrayMenuHandles {
     tone_casual: CheckMenuItem<Wry>,
 }
 
-fn auto_mode_menu_label(enabled: bool) -> &'static str {
-    if enabled {
-        "Auto Input Mode: ON"
+fn format_hotkey_hint(raw: &str) -> String {
+    let mod_label = if cfg!(target_os = "macos") {
+        "Cmd"
     } else {
-        "Auto Input Mode: OFF"
+        "Ctrl"
+    };
+    let alt_label = if cfg!(target_os = "macos") {
+        "Opt"
+    } else {
+        "Alt"
+    };
+
+    raw.trim()
+        .split('+')
+        .map(|part| match part.trim() {
+            "CommandOrControl" | "CmdOrCtrl" => mod_label,
+            "Alt" => alt_label,
+            "Semicolon" => ";",
+            "Quote" => "'",
+            other => other,
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+fn auto_mode_menu_label(enabled: bool, toggle_hotkey: &str) -> String {
+    let state_label = if enabled { "ON" } else { "OFF" };
+    let hint = format_hotkey_hint(toggle_hotkey);
+    if hint.is_empty() {
+        format!("Auto Input Mode: {state_label}")
+    } else {
+        format!("Auto Input Mode: {state_label} ({hint})")
     }
 }
 
@@ -68,7 +95,7 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
     let toggle_auto_intercept = MenuItem::with_id(
         app,
         ID_TOGGLE_AUTO_INTERCEPT,
-        auto_mode_menu_label(initial.auto_intercept_enabled),
+        auto_mode_menu_label(initial.auto_intercept_enabled, &initial.toggle_mode_hotkey),
         true,
         None::<&str>,
     )
@@ -274,7 +301,10 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
 pub fn sync_tray_menu(app: &AppHandle, handles: &TrayMenuHandles, settings: &AppSettings) {
     let _ = handles
         .toggle_auto_intercept
-        .set_text(auto_mode_menu_label(settings.auto_intercept_enabled));
+        .set_text(auto_mode_menu_label(
+            settings.auto_intercept_enabled,
+            &settings.toggle_mode_hotkey,
+        ));
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         set_macos_tray_title(&tray, settings.auto_intercept_enabled);
     }

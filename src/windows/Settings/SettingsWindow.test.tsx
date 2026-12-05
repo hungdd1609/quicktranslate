@@ -360,4 +360,66 @@ describe("SettingsWindow", () => {
     fireEvent.blur(recorderBtn);
     expect(recorderBtn).toHaveTextContent("Record Hotkey");
   });
+
+  it("records, picks preset, saves, and rolls back toggleModeHotkey on ShortcutConflict", async () => {
+    render(<SettingsWindow />);
+    await waitFor(() => expect(ipc.getSettings).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole("tab", { name: "Shortcuts & Behavior" }));
+
+    const toggleInput = screen.getByLabelText(
+      "Toggle ON/OFF shortcut"
+    ) as HTMLInputElement;
+    expect(toggleInput.value).toBe("CommandOrControl+;");
+
+    // Quick-pick preset CommandOrControl+E
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Set toggle shortcut CommandOrControl+E",
+      })
+    );
+    expect(toggleInput.value).toBe("CommandOrControl+E");
+
+    // Record custom shortcut CommandOrControl+'
+    const recordBtn = screen.getByLabelText("Record toggle shortcut");
+    fireEvent.click(recordBtn);
+    expect(recordBtn).toHaveTextContent("Stop");
+
+    fireEvent.keyDown(recordBtn, {
+      key: "'",
+      code: "Quote",
+      metaKey: true,
+    });
+    expect(toggleInput.value).toBe("CommandOrControl+'");
+    expect(recordBtn).toHaveTextContent("Record Shortcut");
+
+    // Successful save persists new toggleModeHotkey
+    fireEvent.click(screen.getByRole("button", { name: "Save Shortcut" }));
+    await waitFor(() => {
+      expect(ipc.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ toggleModeHotkey: "CommandOrControl+'" })
+      );
+    });
+
+    // Conflict rollback when trying to save conflicting shortcut
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Set toggle shortcut CommandOrControl+;",
+      })
+    );
+    vi.mocked(ipc.saveSettings).mockRejectedValueOnce({
+      code: "ShortcutConflict",
+      message: "Toggle shortcut conflicts with Floating Bar hotkey.",
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Shortcut" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Toggle shortcut conflicts with Floating Bar hotkey."
+      );
+    });
+
+    // Rolled back to last saved toggleModeHotkey
+    expect(toggleInput.value).toBe("CommandOrControl+'");
+  });
 });

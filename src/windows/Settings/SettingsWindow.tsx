@@ -4,6 +4,7 @@ import {
   clearHistory,
   copyTextToClipboard,
   deleteApiKey,
+  formatShortcutDisplay,
   getHistory,
   getKeyStatus,
   getSettings,
@@ -71,6 +72,11 @@ const CODE_PUNCTUATION_MAP: Record<string, string> = {
 const SOURCE_LANGUAGES: SourceLanguage[] = ["Auto", "Vi", "En", "Pt", "Tet"];
 const TARGET_LANGUAGES: TargetLanguage[] = ["En", "Vi", "Pt", "Tet"];
 const TONES: Tone[] = ["Neutral", "Formal", "Casual"];
+const TOGGLE_MODE_PRESETS = [
+  "CommandOrControl+;",
+  "CommandOrControl+'",
+  "CommandOrControl+E",
+];
 
 function formatAcceleratorFromKeyEvent(
   e: React.KeyboardEvent<HTMLElement>
@@ -155,6 +161,7 @@ export function SettingsWindow() {
   const [testResult, setTestResult] = useState<string | null>(null);
 
   const [isRecordingHotkey, setIsRecordingHotkey] = useState(false);
+  const [isRecordingToggleHotkey, setIsRecordingToggleHotkey] = useState(false);
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -386,11 +393,34 @@ export function SettingsWindow() {
     }
   };
 
+  const handleToggleHotkeyKeyDown = (
+    e: React.KeyboardEvent<HTMLButtonElement>
+  ) => {
+    if (!isRecordingToggleHotkey) {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (e.key === "Escape") {
+      setIsRecordingToggleHotkey(false);
+      return;
+    }
+
+    const combo = formatAcceleratorFromKeyEvent(e);
+    if (combo) {
+      setSettings((prev) => ({ ...prev, toggleModeHotkey: combo }));
+      setIsRecordingToggleHotkey(false);
+      setErrorMessage(null);
+    }
+  };
+
   const handleSaveBehaviorSettings = async () => {
     setErrorMessage(null);
     setStatusMessage(null);
     setIsSavingSettings(true);
     const previousHotkey = lastSavedSettingsRef.current.hotkey;
+    const previousToggleHotkey = lastSavedSettingsRef.current.toggleModeHotkey;
 
     try {
       const saved = await saveSettings(settings);
@@ -399,7 +429,11 @@ export function SettingsWindow() {
       setStatusMessage("Shortcuts and behavior preferences saved.");
     } catch (err) {
       const parsed = parseIpcError(err);
-      setSettings((prev) => ({ ...prev, hotkey: previousHotkey }));
+      setSettings((prev) => ({
+        ...prev,
+        hotkey: previousHotkey,
+        toggleModeHotkey: previousToggleHotkey,
+      }));
       setErrorMessage(parsed.message);
     } finally {
       setIsSavingSettings(false);
@@ -768,6 +802,90 @@ export function SettingsWindow() {
                   }
                 />
               </label>
+
+              <div className="form-field">
+                <span className="field-label">
+                  Toggle ON/OFF Shortcut (Bật/Tắt nhanh Bộ gõ)
+                </span>
+                <div className="hotkey-row">
+                  <input
+                    type="text"
+                    aria-label="Toggle ON/OFF shortcut"
+                    className="text-input"
+                    value={settings.toggleModeHotkey}
+                    onChange={(e) =>
+                      setSettings((prev) => ({
+                        ...prev,
+                        toggleModeHotkey: e.target.value,
+                      }))
+                    }
+                  />
+                  <button
+                    type="button"
+                    aria-label="Record toggle shortcut"
+                    className={`btn-secondary ${isRecordingToggleHotkey ? "is-recording" : ""}`}
+                    onClick={() => {
+                      setIsRecordingHotkey(false);
+                      setIsRecordingToggleHotkey((v) => !v);
+                    }}
+                    onBlur={() => setIsRecordingToggleHotkey(false)}
+                    onKeyDown={handleToggleHotkeyKeyDown}
+                  >
+                    {isRecordingToggleHotkey ? "Stop" : "Record Shortcut"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={() =>
+                      setSettings((prev) => ({
+                        ...prev,
+                        toggleModeHotkey: DEFAULT_SETTINGS.toggleModeHotkey,
+                      }))
+                    }
+                  >
+                    Reset
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={isSavingSettings}
+                    onClick={() => {
+                      void handleSaveBehaviorSettings();
+                    }}
+                  >
+                    Save Shortcut
+                  </button>
+                </div>
+                <div className="preset-row" aria-label="Toggle shortcut presets">
+                  <span className="field-hint">Quick presets:</span>
+                  {TOGGLE_MODE_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className={`btn-secondary btn-sm ${
+                        settings.toggleModeHotkey === preset
+                          ? "is-recording"
+                          : ""
+                      }`}
+                      aria-label={`Set toggle shortcut ${preset}`}
+                      title={preset}
+                      onClick={() =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          toggleModeHotkey: preset,
+                        }))
+                      }
+                    >
+                      {formatShortcutDisplay(preset)}
+                    </button>
+                  ))}
+                </div>
+                <span className="field-hint">
+                  Press from anywhere (e.g. Command + ; or Command + E) to
+                  switch between ON (Auto-Insert) and OFF (Manual Copy) without
+                  leaving your chat app.
+                </span>
+              </div>
 
               <div className="form-field">
                 <span className="field-label">Global Hotkey</span>

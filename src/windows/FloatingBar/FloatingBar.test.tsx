@@ -658,4 +658,36 @@ describe("FloatingBar", () => {
       tone: "Neutral",
     });
   });
+
+  it("displays formatted toggleModeHotkey on the ON/OFF header pill (macOS ⌘; and Windows Ctrl+;)", async () => {
+    expect(ipc.formatShortcutDisplay("CommandOrControl+;", true)).toBe("⌘;");
+    expect(ipc.formatShortcutDisplay("CommandOrControl+;", false)).toBe("Ctrl+;");
+    expect(ipc.formatShortcutDisplay("CommandOrControl+Alt+T", true)).toBe(
+      "⌘⌥T"
+    );
+
+    const platformSpy = vi
+      .spyOn(navigator, "platform", "get")
+      .mockReturnValue("MacIntel");
+
+    try {
+      render(<FloatingBar />);
+      await waitFor(() => expect(ipc.getSettings).toHaveBeenCalled());
+
+      const toggleBtn = screen.getByLabelText("Toggle auto input mode");
+      expect(toggleBtn).toHaveTextContent("ON • Tự điền (⌘;)");
+
+      act(() => {
+        settingsChangedHandler?.({
+          ...DEFAULT_SETTINGS,
+          autoInterceptEnabled: false,
+          toggleModeHotkey: "CommandOrControl+E",
+        });
+      });
+
+      expect(toggleBtn).toHaveTextContent("OFF • Copy thủ công (⌘E)");
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
 });

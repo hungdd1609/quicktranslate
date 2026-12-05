@@ -418,3 +418,58 @@ export function isAuthErrorCode(code: string): boolean {
     normalized === "forbidden"
   );
 }
+
+export function formatShortcutDisplay(
+  accel: string,
+  isMacOverride?: boolean
+): string {
+  if (!accel) {
+    return "";
+  }
+  const isMac =
+    isMacOverride ??
+    (typeof navigator !== "undefined" &&
+      /Mac/i.test(navigator.platform || navigator.userAgent));
+
+  const tokens = accel
+    .split("+")
+    .map((t) => t.trim())
+    .filter(Boolean);
+
+  if (isMac) {
+    return tokens
+      .map((token) => {
+        switch (token) {
+          case "CommandOrControl":
+          case "CmdOrCtrl":
+          case "Command":
+          case "Cmd":
+          case "Super":
+            return "⌘";
+          case "Control":
+          case "Ctrl":
+            return "⌃";
+          case "Alt":
+          case "Option":
+            return "⌥";
+          case "Shift":
+            return "⇧";
+          default:
+            return token;
+        }
+      })
+      .join("");
+  }
+
+  return tokens
+    .map((token) => {
+      switch (token) {
+        case "CommandOrControl":
+        case "CmdOrCtrl":
+          return "Ctrl";
+        default:
+          return token;
+      }
+    })
+    .join("+");
+}

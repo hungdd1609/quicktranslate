@@ -2,6 +2,16 @@
 
 All notable changes to **QuickTranslate** are documented in this file.
 
+## [0.2.1] - 2026-12-05
+
+### Added
+- **Quick `ON / OFF` Global Shortcut (`toggleModeHotkey`):** Press `Cmd + ;` (macOS) / `Ctrl + ;` (Windows) from anywhere—or customize to any `Command + <key>` in Settings—to switch instantly between `ON` (Auto-Insert) and `OFF` (Manual Copy) without leaving your active chatbox.
+- **Leading `Space` Pass-Through:** Typing a leading `Space` before starting a new sentence passes straight into the target input field instead of opening the translation box, keeping consecutive translated sentences cleanly separated (`"sentence 1 sentence 2"`).
+
+### Fixed
+- **Continuous Multi-Sentence Reliability:** Self-healing `bar_visible` reset on focus loss, automatic `Esc` bypass reset on `Enter` / `Tab` / app switch, `50 ms` `AXUIElement` IPC timeout guard, and 10-level `AXParent` + `AXValue` settability detection for Electron/Chromium chat inputs.
+- **macOS Thread-Safe Paste:** Replaced off-main-thread `enigo` `HIToolbox` call with native CoreGraphics `CGEventCreateKeyboardEvent` (`Cmd + V`).
+
 ## [0.2.0] - 2026-12-05
 
 ### Added

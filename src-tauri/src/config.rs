@@ -144,11 +144,17 @@ fn default_true() -> bool {
     true
 }
 
+fn default_toggle_mode_hotkey() -> String {
+    "CommandOrControl+;".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     pub schema_version: u32,
     pub hotkey: String,
+    #[serde(default = "default_toggle_mode_hotkey")]
+    pub toggle_mode_hotkey: String,
     #[serde(default = "default_true")]
     pub auto_intercept_enabled: bool,
     pub source_lang: SourceLanguage,
@@ -170,6 +176,7 @@ impl Default for AppSettings {
         Self {
             schema_version: 2,
             hotkey: "CommandOrControl+Alt+T".to_string(),
+            toggle_mode_hotkey: default_toggle_mode_hotkey(),
             auto_intercept_enabled: true,
             source_lang: SourceLanguage::Vi,
             target_lang: TargetLanguage::En,
@@ -204,6 +211,11 @@ impl AppSettings {
             self.hotkey = AppSettings::default().hotkey;
         } else {
             self.hotkey = self.hotkey.trim().to_string();
+        }
+        if self.toggle_mode_hotkey.trim().is_empty() {
+            self.toggle_mode_hotkey = default_toggle_mode_hotkey();
+        } else {
+            self.toggle_mode_hotkey = self.toggle_mode_hotkey.trim().to_string();
         }
         if self.live_preview_debounce_ms < 100 {
             self.live_preview_debounce_ms = 100;
@@ -480,6 +492,7 @@ mod tests {
         assert_eq!(loaded.live_preview_debounce_ms, 350);
         assert_eq!(loaded.max_input_chars, 5000);
         assert_eq!(loaded.hotkey, "CommandOrControl+Alt+T");
+        assert_eq!(loaded.toggle_mode_hotkey, "CommandOrControl+;");
         assert_eq!(loaded.gemini.model, "gemini-2.5-flash");
     }
 
@@ -491,6 +504,7 @@ mod tests {
 
         let updated = AppSettings {
             hotkey: "CommandOrControl+Shift+Space".to_string(),
+            toggle_mode_hotkey: "CommandOrControl+'".to_string(),
             auto_intercept_enabled: false,
             source_lang: SourceLanguage::Auto,
             target_lang: TargetLanguage::Tet,
