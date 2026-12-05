@@ -1,0 +1,1049 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  checkOsPermissions,
+  clearHistory,
+  deleteApiKey,
+  getHistory,
+  getKeyStatus,
+  getSettings,
+  onSettingsChanged,
+  openAccessibilitySettings,
+  parseIpcError,
+  saveSettings,
+  setApiKey,
+  testProviderConnection,
+} from "../../lib/ipc";
+import {
+  DEFAULT_SETTINGS,
+  SOURCE_LANGUAGE_LABELS,
+  TARGET_LANGUAGE_LABELS,
+  TONE_LABELS,
+  type AppSettings,
+  type HistoryItem,
+  type KeyStatus,
+  type OsPermissionStatus,
+  type ProviderKind,
+  type SourceLanguage,
+  type TargetLanguage,
+  type Tone,
+} from "../../lib/types";
+
+type SettingsTab = "provider" | "shortcuts" | "history" | "permissions";
+
+const SOURCE_LANGUAGES: SourceLanguage[] = ["Auto", "Vi", "En", "Pt", "Tet"];
+const TARGET_LANGUAGES: TargetLanguage[] = ["En", "Vi", "Pt", "Tet"];
+const TONES: Tone[] = ["Neutral", "Formal", "Casual"];
+
+function formatAcceleratorFromKeyEvent(
+  e: React.KeyboardEvent<HTMLElement>
+): string | null {
+  const ignoredKeys = new Set([
+    "Control",
+    "Meta",
+    "Alt",
+    "Shift",
+    "CapsLock",
+    "Tab",
+    "Escape",
+  ]);
+  if (ignoredKeys.has(e.key)) {
+    return null;
+  }
+
+  const parts: string[] = [];
+  if (e.ctrlKey || e.metaKey) {
+    parts.push("CommandOrControl");
+  }
+  if (e.altKey) {
+    parts.push("Alt");
+  }
+  if (e.shiftKey) {
+    parts.push("Shift");
+  }
+
+  if (parts.length === 0) {
+    return null;
+  }
+
+  let mainKey = e.key;
+  if (e.code.startsWith("Key")) {
+    mainKey = e.code.slice(3).toUpperCase();
+  } else if (e.code.startsWith("Digit")) {
+    mainKey = e.code.slice(5);
+  } else if (mainKey === " ") {
+    mainKey = "Space";
+  } else if (mainKey.length === 1) {
+    mainKey = mainKey.toUpperCase();
+  }
+
+  parts.push(mainKey);
+  return parts.join("+");
+}
+
+function getKeyStatusBadge(status: KeyStatus | null): {
+  label: string;
+  toneClass: string;
+} {
+  if (!status || !status.hasKey || status.source === "none") {
+    return { label: "Not Configured", toneClass: "status-none" };
+  }
+  if (status.source === "keychain") {
+    return { label: "Saved in OS Keychain", toneClass: "status-ok" };
+  }
+  return { label: "Loaded from Env Var", toneClass: "status-env" };
+}
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+  return false;
+}
+
+export function SettingsWindow() {
+  const [activeTab, setActiveTab] = useState<SettingsTab>("provider");
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const lastSavedSettingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
+
+  const [keyStatus, setKeyStatus] = useState<KeyStatus | null>(null);
+  const [apiKeyInput, setApiKeyInput] = useState("");
+  const [isSavingKey, setIsSavingKey] = useState(false);
+
+  const [isTesting, setIsTesting] = useState(false);
+  const [testResult, setTestResult] = useState<string | null>(null);
+
+  const [isRecordingHotkey, setIsRecordingHotkey] = useState(false);
+  const [isSavingSettings, setIsSavingSettings] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const [historyItems, setHistoryItems] = useState<HistoryItem[]>([]);
+  const [copiedHistoryId, setCopiedHistoryId] = useState<string | null>(null);
+
+  const [permissions, setPermissions] = useState<OsPermissionStatus | null>(
+    null
+  );
+
+  const loadKeyStatusFor = useCallback(async (provider: ProviderKind) => {
+    try {
+      const status = await getKeyStatus(provider);
+      setKeyStatus(status);
+    } catch (err) {
+      setErrorMessage(parseIpcError(err).message);
+    }
+  }, []);
+
+  const loadHistoryItems = useCallback(async () => {
+    try {
+      const items = await getHistory();
+      setHistoryItems(items.slice(0, 20));
+    } catch (err) {
+      setErrorMessage(parseIpcError(err).message);
+    }
+  }, []);
+
+  const refreshPermissions = useCallback(async () => {
+    try {
+      const status = await checkOsPermissions();
+      setPermissions(status);
+    } catch (err) {
+      setErrorMessage(parseIpcError(err).message);
+    }
+  }, []);
+
+  useEffect(() => {
+    let mounted = true;
+    void getSettings()
+      .then((loaded) => {
+        if (!mounted) {
+          return;
+        }
+        setSettings(loaded);
+        lastSavedSettingsRef.current = loaded;
+        void loadKeyStatusFor(loaded.activeProvider);
+        if (loaded.historyEnabled) {
+          void loadHistoryItems();
+        }
+      })
+      .catch((err) => {
+        if (mounted) {
+          setErrorMessage(parseIpcError(err).message);
+        }
+      });
+
+    void refreshPermissions();
+
+    let unlistenSettings: (() => void) | undefined;
+    void onSettingsChanged((fresh) => {
+      setSettings(fresh);
+      lastSavedSettingsRef.current = fresh;
+    }).then((fn) => {
+      unlistenSettings = fn;
+    });
+
+    return () => {
+      mounted = false;
+      unlistenSettings?.();
+    };
+  }, [loadHistoryItems, loadKeyStatusFor, refreshPermissions]);
+
+  const handleTabChange = (tab: SettingsTab) => {
+    setActiveTab(tab);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    if (tab === "history") {
+      void loadHistoryItems();
+    } else if (tab === "permissions") {
+      void refreshPermissions();
+    } else if (tab === "provider") {
+      void loadKeyStatusFor(settings.activeProvider);
+    }
+  };
+
+  const handleProviderSelect = (provider: ProviderKind) => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setTestResult(null);
+    setApiKeyInput("");
+    setSettings((prev) => ({ ...prev, activeProvider: provider }));
+    void loadKeyStatusFor(provider);
+  };
+
+  const handleSaveProviderSettings = async () => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setIsSavingSettings(true);
+    try {
+      const saved = await saveSettings(settings);
+      setSettings(saved);
+      lastSavedSettingsRef.current = saved;
+      setStatusMessage("Provider settings saved.");
+    } catch (err) {
+      setErrorMessage(parseIpcError(err).message);
+    } finally {
+      setIsSavingSettings(false);
+    }
+  };
+
+  const handleSaveApiKey = async () => {
+    const trimmed = apiKeyInput.trim();
+    if (!trimmed) {
+      setErrorMessage("Please enter an API key before saving.");
+      return;
+    }
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setIsSavingKey(true);
+    try {
+      const status = await setApiKey(settings.activeProvider, trimmed);
+      setKeyStatus(status);
+      setApiKeyInput("");
+      setStatusMessage("API key saved securely to OS Keychain.");
+    } catch (err) {
+      setErrorMessage(parseIpcError(err).message);
+    } finally {
+      setIsSavingKey(false);
+    }
+  };
+
+  const handleDeleteApiKey = async () => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setIsSavingKey(true);
+    try {
+      const status = await deleteApiKey(settings.activeProvider);
+      setKeyStatus(status);
+      setStatusMessage("API key removed from OS Keychain.");
+    } catch (err) {
+      setErrorMessage(parseIpcError(err).message);
+    } finally {
+      setIsSavingKey(false);
+    }
+  };
+
+  const handleTestConnection = async () => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setTestResult(null);
+    setIsTesting(true);
+    try {
+      const saved = await saveSettings(settings);
+      setSettings(saved);
+      lastSavedSettingsRef.current = saved;
+
+      const result = await testProviderConnection(saved.activeProvider);
+      setTestResult(
+        `Connected (${result.provider} · ${result.model}) in ${result.latencyMs} ms`
+      );
+    } catch (err) {
+      setErrorMessage(parseIpcError(err).message);
+    } finally {
+      setIsTesting(false);
+    }
+  };
+
+  const handleDefaultSourceChange = (nextSource: SourceLanguage) => {
+    setSettings((prev) => {
+      let nextTarget = prev.targetLang;
+      if (nextSource !== "Auto" && nextSource === prev.targetLang) {
+        nextTarget =
+          prev.sourceLang !== "Auto"
+            ? prev.sourceLang
+            : nextSource === "Vi"
+              ? "En"
+              : "Vi";
+      }
+      return { ...prev, sourceLang: nextSource, targetLang: nextTarget };
+    });
+  };
+
+  const handleDefaultTargetChange = (nextTarget: TargetLanguage) => {
+    setSettings((prev) => {
+      let nextSource = prev.sourceLang;
+      if (prev.sourceLang !== "Auto" && nextTarget === prev.sourceLang) {
+        nextSource = prev.targetLang;
+      }
+      return { ...prev, sourceLang: nextSource, targetLang: nextTarget };
+    });
+  };
+
+  const handleHotkeyKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (!isRecordingHotkey) {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (e.key === "Escape") {
+      setIsRecordingHotkey(false);
+      return;
+    }
+
+    const combo = formatAcceleratorFromKeyEvent(e);
+    if (combo) {
+      setSettings((prev) => ({ ...prev, hotkey: combo }));
+      setIsRecordingHotkey(false);
+      setErrorMessage(null);
+    }
+  };
+
+  const handleSaveBehaviorSettings = async () => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setIsSavingSettings(true);
+    const previousHotkey = lastSavedSettingsRef.current.hotkey;
+
+    try {
+      const saved = await saveSettings(settings);
+      setSettings(saved);
+      lastSavedSettingsRef.current = saved;
+      setStatusMessage("Shortcuts and behavior preferences saved.");
+    } catch (err) {
+      const parsed = parseIpcError(err);
+      setSettings((prev) => ({ ...prev, hotkey: previousHotkey }));
+      setErrorMessage(parsed.message);
+    } finally {
+      setIsSavingSettings(false);
+    }
+  };
+
+  const handleToggleHistory = async (enabled: boolean) => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    const updated = { ...settings, historyEnabled: enabled };
+    setSettings(updated);
+    try {
+      const saved = await saveSettings(updated);
+      setSettings(saved);
+      lastSavedSettingsRef.current = saved;
+      if (enabled) {
+        await loadHistoryItems();
+      }
+      setStatusMessage(
+        enabled
+          ? "Local translation history enabled."
+          : "Local translation history disabled."
+      );
+    } catch (err) {
+      setSettings((prev) => ({ ...prev, historyEnabled: !enabled }));
+      setErrorMessage(parseIpcError(err).message);
+    }
+  };
+
+  const handleClearHistory = async () => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      await clearHistory();
+      setHistoryItems([]);
+      setStatusMessage("Local translation history cleared.");
+    } catch (err) {
+      setErrorMessage(parseIpcError(err).message);
+    }
+  };
+
+  const handleCopyHistoryItem = async (item: HistoryItem) => {
+    const ok = await copyText(item.translatedText);
+    if (ok) {
+      setCopiedHistoryId(item.id);
+      setTimeout(() => {
+        setCopiedHistoryId((curr) => (curr === item.id ? null : curr));
+      }, 1500);
+    }
+  };
+
+  const keyBadge = getKeyStatusBadge(keyStatus);
+
+  return (
+    <div className="settings-window">
+      <aside className="settings-sidebar">
+        <div className="settings-logo">
+          <span className="settings-logo-mark" aria-hidden="true">
+            QT
+          </span>
+          <div>
+            <h1 className="settings-title">QuickTranslate</h1>
+            <p className="settings-subtitle">Desktop Preferences</p>
+          </div>
+        </div>
+
+        <nav className="settings-nav" role="tablist" aria-label="Settings tabs">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "provider"}
+            className={`settings-tab ${activeTab === "provider" ? "is-active" : ""}`}
+            onClick={() => handleTabChange("provider")}
+          >
+            Provider &amp; API Keys
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "shortcuts"}
+            className={`settings-tab ${activeTab === "shortcuts" ? "is-active" : ""}`}
+            onClick={() => handleTabChange("shortcuts")}
+          >
+            Shortcuts &amp; Behavior
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "history"}
+            className={`settings-tab ${activeTab === "history" ? "is-active" : ""}`}
+            onClick={() => handleTabChange("history")}
+          >
+            History (Opt-in)
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "permissions"}
+            className={`settings-tab ${activeTab === "permissions" ? "is-active" : ""}`}
+            onClick={() => handleTabChange("permissions")}
+          >
+            Permissions
+          </button>
+        </nav>
+      </aside>
+
+      <main className="settings-content">
+        {errorMessage && (
+          <div className="settings-alert settings-alert-error" role="alert">
+            {errorMessage}
+          </div>
+        )}
+        {statusMessage && (
+          <div className="settings-alert settings-alert-success" role="status">
+            {statusMessage}
+          </div>
+        )}
+
+        {activeTab === "provider" && (
+          <section className="settings-section" aria-label="Provider & API Keys">
+            <h2 className="section-heading">Translation Provider</h2>
+            <p className="section-desc">
+              Choose between Google Gemini or an OpenAI-compatible endpoint
+              (OpenAI, LiteLLM, vLLM, or local Ollama).
+            </p>
+
+            <div className="provider-cards" role="radiogroup" aria-label="Active provider">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={settings.activeProvider === "Gemini"}
+                className={`provider-card ${settings.activeProvider === "Gemini" ? "is-selected" : ""}`}
+                onClick={() => handleProviderSelect("Gemini")}
+              >
+                <span className="provider-card-title">Google Gemini</span>
+                <span className="provider-card-sub">
+                  Fast REST API · gemini-2.5-flash
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="radio"
+                aria-checked={settings.activeProvider === "OpenAiCompat"}
+                className={`provider-card ${settings.activeProvider === "OpenAiCompat" ? "is-selected" : ""}`}
+                onClick={() => handleProviderSelect("OpenAiCompat")}
+              >
+                <span className="provider-card-title">OpenAI-Compatible</span>
+                <span className="provider-card-sub">
+                  Cloud, Corporate Gateway, or Local Ollama
+                </span>
+              </button>
+            </div>
+
+            {settings.activeProvider === "Gemini" ? (
+              <div className="form-grid">
+                <label className="form-field">
+                  <span className="field-label">Gemini Model</span>
+                  <input
+                    type="text"
+                    aria-label="Gemini model"
+                    className="text-input"
+                    value={settings.gemini.model}
+                    onChange={(e) =>
+                      setSettings((prev) => ({
+                        ...prev,
+                        gemini: { ...prev.gemini, model: e.target.value },
+                      }))
+                    }
+                    placeholder="gemini-2.5-flash"
+                  />
+                </label>
+              </div>
+            ) : (
+              <div className="form-grid">
+                <label className="form-field">
+                  <span className="field-label">Base URL</span>
+                  <input
+                    type="url"
+                    aria-label="OpenAI-compatible base URL"
+                    className="text-input"
+                    value={settings.openaiCompat.baseUrl}
+                    onChange={(e) =>
+                      setSettings((prev) => ({
+                        ...prev,
+                        openaiCompat: {
+                          ...prev.openaiCompat,
+                          baseUrl: e.target.value,
+                        },
+                      }))
+                    }
+                    placeholder="https://api.openai.com/v1"
+                  />
+                  <span className="field-hint">
+                    HTTPS is required for remote hosts.{" "}
+                    <code>http://localhost</code> /{" "}
+                    <code>http://127.0.0.1</code> is supported for local Ollama
+                    or LM Studio.
+                  </span>
+                </label>
+
+                <label className="form-field">
+                  <span className="field-label">Model</span>
+                  <input
+                    type="text"
+                    aria-label="OpenAI-compatible model"
+                    className="text-input"
+                    value={settings.openaiCompat.model}
+                    onChange={(e) =>
+                      setSettings((prev) => ({
+                        ...prev,
+                        openaiCompat: {
+                          ...prev.openaiCompat,
+                          model: e.target.value,
+                        },
+                      }))
+                    }
+                    placeholder="gpt-4o-mini"
+                  />
+                </label>
+              </div>
+            )}
+
+            <div className="button-row">
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={isSavingSettings}
+                onClick={() => {
+                  void handleSaveProviderSettings();
+                }}
+              >
+                Save Provider Settings
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={isTesting}
+                onClick={() => {
+                  void handleTestConnection();
+                }}
+              >
+                {isTesting ? "Testing..." : "Test Connection"}
+              </button>
+            </div>
+
+            {testResult && (
+              <div className="settings-alert settings-alert-success" role="status">
+                {testResult}
+              </div>
+            )}
+
+            <div className="divider" />
+
+            <div className="keychain-header">
+              <div>
+                <h3 className="subsection-heading">API Key</h3>
+                <p className="field-hint">
+                  Stored securely in your OS Keychain. Raw keys are never sent
+                  back to the UI or written to settings.json.
+                </p>
+              </div>
+              <span className={`status-pill ${keyBadge.toneClass}`}>
+                {keyBadge.label}
+              </span>
+            </div>
+
+            <div className="key-input-row">
+              <input
+                type="password"
+                aria-label="API key"
+                className="text-input"
+                value={apiKeyInput}
+                onChange={(e) => setApiKeyInput(e.target.value)}
+                placeholder="Enter API key..."
+                autoComplete="off"
+              />
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={isSavingKey}
+                onClick={() => {
+                  void handleSaveApiKey();
+                }}
+              >
+                Save Key
+              </button>
+              <button
+                type="button"
+                className="btn-danger"
+                disabled={isSavingKey || !keyStatus?.hasKey}
+                onClick={() => {
+                  void handleDeleteApiKey();
+                }}
+              >
+                Remove Key
+              </button>
+            </div>
+          </section>
+        )}
+
+        {activeTab === "shortcuts" && (
+          <section className="settings-section" aria-label="Shortcuts & Behavior">
+            <h2 className="section-heading">Shortcuts &amp; Behavior</h2>
+            <p className="section-desc">
+              Customize your global trigger shortcut, default translation pair,
+              live preview timing, and OS login startup.
+            </p>
+
+            <div className="form-grid">
+              <div className="form-field">
+                <span className="field-label">Global Hotkey</span>
+                <div className="hotkey-row">
+                  <input
+                    type="text"
+                    aria-label="Global hotkey"
+                    className="text-input"
+                    value={settings.hotkey}
+                    onChange={(e) =>
+                      setSettings((prev) => ({ ...prev, hotkey: e.target.value }))
+                    }
+                  />
+                  <button
+                    type="button"
+                    aria-label="Record hotkey"
+                    className={`btn-secondary ${isRecordingHotkey ? "is-recording" : ""}`}
+                    onClick={() => setIsRecordingHotkey((v) => !v)}
+                    onKeyDown={handleHotkeyKeyDown}
+                  >
+                    {isRecordingHotkey
+                      ? "Press keys... (Esc cancels)"
+                      : "Record Hotkey"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={() =>
+                      setSettings((prev) => ({
+                        ...prev,
+                        hotkey: DEFAULT_SETTINGS.hotkey,
+                      }))
+                    }
+                  >
+                    Reset
+                  </button>
+                </div>
+                <span className="field-hint">
+                  Use <code>CommandOrControl</code> for cross-platform{" "}
+                  <kbd>Ctrl</kbd> (Windows) / <kbd>Cmd</kbd> (macOS).
+                </span>
+              </div>
+
+              <div className="two-col-grid">
+                <label className="form-field">
+                  <span className="field-label">Default Source Language</span>
+                  <select
+                    aria-label="Default source language"
+                    className="text-input"
+                    value={settings.sourceLang}
+                    onChange={(e) =>
+                      handleDefaultSourceChange(e.target.value as SourceLanguage)
+                    }
+                  >
+                    {SOURCE_LANGUAGES.map((lang) => (
+                      <option key={lang} value={lang}>
+                        {SOURCE_LANGUAGE_LABELS[lang]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="form-field">
+                  <span className="field-label">Default Target Language</span>
+                  <select
+                    aria-label="Default target language"
+                    className="text-input"
+                    value={settings.targetLang}
+                    onChange={(e) =>
+                      handleDefaultTargetChange(e.target.value as TargetLanguage)
+                    }
+                  >
+                    {TARGET_LANGUAGES.map((lang) => (
+                      <option key={lang} value={lang}>
+                        {TARGET_LANGUAGE_LABELS[lang]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <label className="form-field">
+                <span className="field-label">Default Tone</span>
+                <select
+                  aria-label="Default tone"
+                  className="text-input"
+                  value={settings.tone}
+                  onChange={(e) =>
+                    setSettings((prev) => ({
+                      ...prev,
+                      tone: e.target.value as Tone,
+                    }))
+                  }
+                >
+                  {TONES.map((tone) => (
+                    <option key={tone} value={tone}>
+                      {TONE_LABELS[tone]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="toggle-row">
+                <div>
+                  <span className="field-label">Enable Live Preview</span>
+                  <span className="field-hint">
+                    Automatically preview translations while you pause typing.
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  aria-label="Enable live preview"
+                  checked={settings.livePreviewEnabled}
+                  onChange={(e) =>
+                    setSettings((prev) => ({
+                      ...prev,
+                      livePreviewEnabled: e.target.checked,
+                    }))
+                  }
+                />
+              </label>
+
+              <label className="form-field">
+                <div className="range-header">
+                  <span className="field-label">Live Preview Debounce</span>
+                  <span className="range-value">
+                    {settings.livePreviewDebounceMs} ms
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Live preview debounce (ms)"
+                  min={200}
+                  max={1500}
+                  step={50}
+                  disabled={!settings.livePreviewEnabled}
+                  value={settings.livePreviewDebounceMs}
+                  onChange={(e) =>
+                    setSettings((prev) => ({
+                      ...prev,
+                      livePreviewDebounceMs: Number(e.target.value),
+                    }))
+                  }
+                />
+              </label>
+
+              <label className="toggle-row">
+                <div>
+                  <span className="field-label">Launch at Login</span>
+                  <span className="field-hint">
+                    Start QuickTranslate silently in your system tray / menu bar.
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  aria-label="Launch at login"
+                  checked={settings.autoStartEnabled}
+                  onChange={(e) =>
+                    setSettings((prev) => ({
+                      ...prev,
+                      autoStartEnabled: e.target.checked,
+                    }))
+                  }
+                />
+              </label>
+            </div>
+
+            <div className="button-row">
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={isSavingSettings}
+                onClick={() => {
+                  void handleSaveBehaviorSettings();
+                }}
+              >
+                Save Preferences
+              </button>
+            </div>
+          </section>
+        )}
+
+        {activeTab === "history" && (
+          <section className="settings-section" aria-label="History (Opt-in)">
+            <div className="section-header-row">
+              <div>
+                <h2 className="section-heading">Local History (Opt-in)</h2>
+                <p className="section-desc">
+                  Disabled by default. When enabled, up to 20 recent translations
+                  are stored locally on this device only.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn-danger"
+                onClick={() => {
+                  void handleClearHistory();
+                }}
+              >
+                Clear History
+              </button>
+            </div>
+
+            <label className="toggle-row">
+              <div>
+                <span className="field-label">
+                  Save last 20 translations locally
+                </span>
+                <span className="field-hint">
+                  Turning this off immediately stops recording new translations.
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                aria-label="Enable local translation history"
+                checked={settings.historyEnabled}
+                onChange={(e) => {
+                  void handleToggleHistory(e.target.checked);
+                }}
+              />
+            </label>
+
+            {!settings.historyEnabled ? (
+              <div className="empty-state">
+                Local translation history is currently OFF. Enable the toggle
+                above if you want to keep your last 20 committed translations.
+              </div>
+            ) : historyItems.length === 0 ? (
+              <div className="empty-state">
+                No translations recorded yet. Press your global hotkey and
+                commit a translation with Enter to see it here.
+              </div>
+            ) : (
+              <ul className="history-list">
+                {historyItems.map((item) => (
+                  <li key={item.id} className="history-item">
+                    <div className="history-item-meta">
+                      <span className="history-pair">
+                        {item.sourceLang} → {item.targetLang} · {item.tone}
+                      </span>
+                      <span className="history-time">
+                        {new Date(item.timestampMs).toLocaleString()}
+                      </span>
+                    </div>
+                    <p className="history-source">{item.sourceText}</p>
+                    <div className="history-target-row">
+                      <p className="history-target">{item.translatedText}</p>
+                      <button
+                        type="button"
+                        className="btn-secondary btn-sm"
+                        onClick={() => {
+                          void handleCopyHistoryItem(item);
+                        }}
+                      >
+                        {copiedHistoryId === item.id ? "Copied" : "Copy"}
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
+
+        {activeTab === "permissions" && (
+          <section className="settings-section" aria-label="Permissions">
+            <div className="section-header-row">
+              <div>
+                <h2 className="section-heading">OS Permissions</h2>
+                <p className="section-desc">
+                  QuickTranslate restores focus and sends a paste keystroke (
+                  <kbd>Ctrl+V</kbd> / <kbd>Cmd+V</kbd>) when you press Enter.
+                </p>
+              </div>
+              {permissions && (
+                <span
+                  className={`status-pill ${
+                    permissions.accessibilityGranted ? "status-ok" : "status-none"
+                  }`}
+                >
+                  {permissions.accessibilityGranted
+                    ? "Permission Granted"
+                    : "Permission Required"}
+                </span>
+              )}
+            </div>
+
+            {permissions?.platform === "macos" && (
+              <div className="permission-card">
+                <h3 className="subsection-heading">
+                  macOS Accessibility Permission
+                </h3>
+                <p className="section-desc">
+                  macOS requires Accessibility permission so QuickTranslate can
+                  paste your translation into other apps via{" "}
+                  <code>Cmd+V</code>. Without it, translations stay safe in the
+                  Floating Bar with a 1-click Copy button.
+                </p>
+                <ol className="onboarding-steps">
+                  <li>
+                    Click <strong>Open macOS Accessibility Settings</strong>{" "}
+                    below.
+                  </li>
+                  <li>
+                    Find <strong>QuickTranslate</strong> under{" "}
+                    <em>Privacy &amp; Security → Accessibility</em> and enable
+                    the toggle.
+                  </li>
+                  <li>
+                    Return here and click <strong>Re-check Permission</strong>.
+                  </li>
+                </ol>
+                <div className="button-row">
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={() => {
+                      void openAccessibilitySettings();
+                    }}
+                  >
+                    Open macOS Accessibility Settings
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => {
+                      void refreshPermissions();
+                    }}
+                  >
+                    Re-check Permission
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {permissions?.platform === "windows" && (
+              <div className="permission-card">
+                <h3 className="subsection-heading">
+                  Windows Administrator (UIPI) Behavior
+                </h3>
+                <p className="section-desc">
+                  Windows User Interface Privilege Isolation (UIPI) prevents a
+                  standard-user app from sending <code>Ctrl+V</code> keystrokes
+                  into an elevated Administrator window (such as an Admin
+                  Terminal or elevated IDE).
+                </p>
+                <p className="section-desc">
+                  When an elevated target window is detected, QuickTranslate
+                  automatically copies the translated text to your clipboard and
+                  shows a notice so you can press <code>Ctrl+V</code> manually.
+                </p>
+                <div className="button-row">
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => {
+                      void refreshPermissions();
+                    }}
+                  >
+                    Re-check Permission
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {permissions &&
+              permissions.platform !== "macos" &&
+              permissions.platform !== "windows" && (
+                <div className="permission-card">
+                  <h3 className="subsection-heading">System Permissions</h3>
+                  <p className="section-desc">
+                    Platform: <strong>{permissions.platform}</strong>
+                  </p>
+                  <div className="button-row">
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => {
+                        void refreshPermissions();
+                      }}
+                    >
+                      Re-check Permission
+                    </button>
+                  </div>
+                </div>
+              )}
+          </section>
+        )}
+      </main>
+    </div>
+  );
+}

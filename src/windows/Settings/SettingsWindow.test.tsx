@@ -1,0 +1,246 @@
+import { describe, expect, it, vi, beforeEach } from "vitest";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { SettingsWindow } from "./SettingsWindow";
+import * as ipc from "../../lib/ipc";
+import { DEFAULT_SETTINGS, type HistoryItem } from "../../lib/types";
+
+vi.mock("../../lib/ipc", async () => {
+  const actual = await vi.importActual<typeof import("../../lib/ipc")>(
+    "../../lib/ipc"
+  );
+  return {
+    ...actual,
+    getSettings: vi.fn(),
+    saveSettings: vi.fn(),
+    getKeyStatus: vi.fn(),
+    setApiKey: vi.fn(),
+    deleteApiKey: vi.fn(),
+    testProviderConnection: vi.fn(),
+    getHistory: vi.fn(),
+    clearHistory: vi.fn(),
+    checkOsPermissions: vi.fn(),
+    openAccessibilitySettings: vi.fn(),
+    onSettingsChanged: vi.fn(),
+  };
+});
+
+describe("SettingsWindow", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(ipc.getSettings).mockResolvedValue({ ...DEFAULT_SETTINGS });
+    vi.mocked(ipc.saveSettings).mockImplementation(async (s) => s);
+    vi.mocked(ipc.getKeyStatus).mockResolvedValue({
+      provider: "Gemini",
+      hasKey: false,
+      source: "none",
+    });
+    vi.mocked(ipc.setApiKey).mockResolvedValue({
+      provider: "Gemini",
+      hasKey: true,
+      source: "keychain",
+    });
+    vi.mocked(ipc.deleteApiKey).mockResolvedValue({
+      provider: "Gemini",
+      hasKey: false,
+      source: "none",
+    });
+    vi.mocked(ipc.testProviderConnection).mockResolvedValue({
+      translatedText: "Hello",
+      provider: "Gemini",
+      model: "gemini-2.5-flash",
+      latencyMs: 142,
+    });
+    vi.mocked(ipc.getHistory).mockResolvedValue([]);
+    vi.mocked(ipc.clearHistory).mockResolvedValue();
+    vi.mocked(ipc.checkOsPermissions).mockResolvedValue({
+      platform: "macos",
+      accessibilityGranted: false,
+      canOpenAccessibilitySettings: true,
+    });
+    vi.mocked(ipc.openAccessibilitySettings).mockResolvedValue();
+    vi.mocked(ipc.onSettingsChanged).mockResolvedValue(() => {});
+  });
+
+  it("manages provider config, OS Keychain key save/delete, and Test Connection", async () => {
+    render(<SettingsWindow />);
+
+    await waitFor(() => expect(ipc.getSettings).toHaveBeenCalled());
+    expect(screen.getByText("Not Configured")).toBeInTheDocument();
+
+    // Save API key
+    fireEvent.change(screen.getByLabelText("API key"), {
+      target: { value: "AIza-secret-test" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save Key" }));
+
+    await waitFor(() => {
+      expect(ipc.setApiKey).toHaveBeenCalledWith("Gemini", "AIza-secret-test");
+    });
+    expect(screen.getByText("Saved in OS Keychain")).toBeInTheDocument();
+
+    // Test Connection
+    fireEvent.click(screen.getByRole("button", { name: "Test Connection" }));
+    await waitFor(() => {
+      expect(ipc.testProviderConnection).toHaveBeenCalledWith("Gemini");
+    });
+    expect(
+      screen.getByText("Connected (Gemini · gemini-2.5-flash) in 142 ms")
+    ).toBeInTheDocument();
+
+    // Remove key
+    fireEvent.click(screen.getByRole("button", { name: "Remove Key" }));
+    await waitFor(() => {
+      expect(ipc.deleteApiKey).toHaveBeenCalledWith("Gemini");
+    });
+    expect(screen.getByText("Not Configured")).toBeInTheDocument();
+
+    // Switch to OpenAI-Compatible and verify localhost/HTTPS hint
+    fireEvent.click(screen.getByRole("radio", { name: /OpenAI-Compatible/i }));
+    await waitFor(() => {
+      expect(ipc.getKeyStatus).toHaveBeenCalledWith("OpenAiCompat");
+    });
+    expect(
+      screen.getByLabelText("OpenAI-compatible base URL")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/HTTPS is required for remote hosts/i)
+    ).toBeInTheDocument();
+  });
+
+  it("records global hotkey and reverts on OS shortcut conflict error", async () => {
+    render(<SettingsWindow />);
+    await waitFor(() => expect(ipc.getSettings).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole("tab", { name: "Shortcuts & Behavior" }));
+
+    const recorderBtn = screen.getByLabelText("Record hotkey");
+    fireEvent.click(recorderBtn);
+    expect(recorderBtn).toHaveTextContent("Press keys...");
+
+    fireEvent.keyDown(recorderBtn, {
+      key: " ",
+      code: "Space",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+
+    expect(
+      (screen.getByLabelText("Global hotkey") as HTMLInputElement).value
+    ).toBe("CommandOrControl+Shift+Space");
+
+    // Simulate OS hotkey conflict on save
+    vi.mocked(ipc.saveSettings).mockRejectedValueOnce({
+      code: "HOTKEY_CONFLICT",
+      message: "Shortcut is already registered by another app.",
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Preferences" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Shortcut is already registered by another app."
+      );
+    });
+
+    // Hotkey reverts to previous working hotkey
+    expect(
+      (screen.getByLabelText("Global hotkey") as HTMLInputElement).value
+    ).toBe("CommandOrControl+Alt+T");
+  });
+
+  it("handles opt-in History toggle, copy, and clear history", async () => {
+    const sampleHistory: HistoryItem[] = [
+      {
+        id: "h-1",
+        timestampMs: 1733370000000,
+        sourceLang: "Vi",
+        targetLang: "En",
+        tone: "Formal",
+        sourceText: "Xin chào anh",
+        translatedText: "Hello sir",
+      },
+    ];
+    vi.mocked(ipc.getHistory).mockResolvedValue(sampleHistory);
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, {
+      clipboard: { writeText },
+    });
+
+    render(<SettingsWindow />);
+    await waitFor(() => expect(ipc.getSettings).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole("tab", { name: "History (Opt-in)" }));
+
+    expect(
+      screen.getByText(/Local translation history is currently OFF/i)
+    ).toBeInTheDocument();
+
+    // Enable opt-in history
+    const toggle = screen.getByLabelText("Enable local translation history");
+    fireEvent.click(toggle);
+
+    await waitFor(() => {
+      expect(ipc.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ historyEnabled: true })
+      );
+      expect(ipc.getHistory).toHaveBeenCalled();
+    });
+
+    expect(screen.getByText("Hello sir")).toBeInTheDocument();
+
+    // Copy history item
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith("Hello sir");
+    });
+
+    // Clear history
+    fireEvent.click(screen.getByRole("button", { name: "Clear History" }));
+    await waitFor(() => {
+      expect(ipc.clearHistory).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByText("Hello sir")).not.toBeInTheDocument();
+  });
+
+  it("displays macOS Accessibility onboarding and re-check action, plus Windows UIPI notice", async () => {
+    render(<SettingsWindow />);
+    await waitFor(() => expect(ipc.checkOsPermissions).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole("tab", { name: "Permissions" }));
+
+    expect(screen.getByText("Permission Required")).toBeInTheDocument();
+    expect(
+      screen.getByText("macOS Accessibility Permission")
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open macOS Accessibility Settings" })
+    );
+    expect(ipc.openAccessibilitySettings).toHaveBeenCalledTimes(1);
+
+    vi.mocked(ipc.checkOsPermissions).mockResolvedValueOnce({
+      platform: "macos",
+      accessibilityGranted: true,
+      canOpenAccessibilitySettings: true,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Re-check Permission" }));
+    await waitFor(() => {
+      expect(screen.getByText("Permission Granted")).toBeInTheDocument();
+    });
+
+    // Verify Windows UIPI UI rendering
+    vi.mocked(ipc.checkOsPermissions).mockResolvedValueOnce({
+      platform: "windows",
+      accessibilityGranted: true,
+      canOpenAccessibilitySettings: false,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Re-check Permission" }));
+    await waitFor(() => {
+      expect(
+        screen.getByText("Windows Administrator (UIPI) Behavior")
+      ).toBeInTheDocument();
+    });
+  });
+});
