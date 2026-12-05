@@ -147,7 +147,10 @@ pub fn restore_target_window(handle: &TargetWindowHandle) -> Result<(), AppError
 
     tracing::warn!(
         pid = handle.pid,
-        "windows_focus_restore_poll_timed_out_proceeding"
+        "windows_focus_restore_poll_timed_out"
     );
-    Ok(())
+    Err(AppError::FocusOrPasteError(
+        "Could not verify that the target window regained focus. Translation copied to clipboard — press Ctrl+V to paste."
+            .into(),
+    ))
 }

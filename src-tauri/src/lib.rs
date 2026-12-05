@@ -25,7 +25,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             // Focus Settings window if user tries launching a second instance.
-            let _ = orchestrator::open_settings_window(app);
+            let _ = orchestrator::open_settings_window(app, None);
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -35,6 +35,9 @@ pub fn run() {
             None,
         ))
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
             let config_dir = app.path().app_config_dir()?;
             let settings_repo = SettingsRepository::new(config_dir.join("settings.json"));
             let history_store = HistoryStore::new(config_dir.join("history.json"));
@@ -74,7 +77,15 @@ pub fn run() {
             }
 
             if let Some(bar_window) = app.get_webview_window("floating-bar") {
-                let _ = bar_window.set_visible_on_all_workspaces(true);
+                os_focus::configure_floating_panel(&bar_window);
+            }
+
+            #[cfg(target_os = "macos")]
+            if !os_focus::check_os_permissions().accessibility_granted {
+                let _ = orchestrator::open_settings_window(
+                    app.handle(),
+                    Some("permissions".to_string()),
+                );
             }
 
             Ok(())

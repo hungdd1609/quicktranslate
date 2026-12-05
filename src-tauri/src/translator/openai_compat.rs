@@ -26,6 +26,7 @@ pub fn is_loopback_host(host: &str) -> bool {
 /// Validates an OpenAI-compatible base URL:
 /// - Requires `https://` for any non-loopback host.
 /// - Permits `http://` ONLY when host is `localhost`, `127.0.0.1`, or `::1`.
+/// - Rejects embedded credentials, query strings, and URL fragments.
 pub fn validate_endpoint_url(raw_url: &str) -> Result<String, AppError> {
     let trimmed = raw_url.trim();
     if trimmed.is_empty() {
@@ -37,6 +38,22 @@ pub fn validate_endpoint_url(raw_url: &str) -> Result<String, AppError> {
     let parsed = Url::parse(trimmed).map_err(|_| {
         AppError::InvalidEndpoint("Endpoint URL is not a valid URL (include https://).".into())
     })?;
+
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(AppError::InvalidEndpoint(
+            "Endpoint URL must not contain embedded username or password.".into(),
+        ));
+    }
+    if parsed.query().is_some() {
+        return Err(AppError::InvalidEndpoint(
+            "Endpoint URL must not contain a query string.".into(),
+        ));
+    }
+    if parsed.fragment().is_some() {
+        return Err(AppError::InvalidEndpoint(
+            "Endpoint URL must not contain a fragment.".into(),
+        ));
+    }
 
     let host = parsed.host_str().ok_or_else(|| {
         AppError::InvalidEndpoint("Endpoint URL must include a valid hostname.".into())

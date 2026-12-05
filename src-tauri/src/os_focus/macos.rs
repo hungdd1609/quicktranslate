@@ -20,13 +20,28 @@ pub fn is_accessibility_granted() -> bool {
 }
 
 pub fn open_accessibility_settings() -> Result<(), AppError> {
-    std::process::Command::new("open")
+    std::process::Command::new("/usr/bin/open")
         .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
         .spawn()
         .map_err(|e| {
             AppError::FocusOrPasteError(format!("Failed to open System Settings: {e}"))
         })?;
     Ok(())
+}
+
+/// Configures the Floating Translate Bar `NSWindow` to join all Spaces and appear
+/// over macOS fullscreen applications (`NSWindowCollectionBehaviorCanJoinAllSpaces | FullScreenAuxiliary`).
+pub fn configure_macos_floating_panel(window: &tauri::WebviewWindow) {
+    if let Ok(ns_win_ptr) = window.ns_window() {
+        if !ns_win_ptr.is_null() {
+            // SAFETY: `ns_win_ptr` is a valid AppKit `NSWindow*` managed by Tauri on the main thread.
+            unsafe {
+                let ns_win = ns_win_ptr.cast::<objc2::runtime::AnyObject>();
+                let behavior: usize = (1usize << 0) | (1usize << 8);
+                let _: () = objc2::msg_send![ns_win, setCollectionBehavior: behavior];
+            }
+        }
+    }
 }
 
 pub fn capture_target_window() -> Option<TargetWindowHandle> {
@@ -76,7 +91,10 @@ pub fn restore_target_window(handle: &TargetWindowHandle) -> Result<(), AppError
 
     tracing::warn!(
         pid = handle.pid,
-        "macos_focus_restore_poll_timed_out_proceeding"
+        "macos_focus_restore_poll_timed_out"
     );
-    Ok(())
+    Err(AppError::FocusOrPasteError(
+        "Could not verify that the target window regained focus. Translation copied to clipboard — press Cmd+V to paste."
+            .into(),
+    ))
 }

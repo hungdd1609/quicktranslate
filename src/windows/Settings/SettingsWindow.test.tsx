@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { SettingsWindow } from "./SettingsWindow";
 import * as ipc from "../../lib/ipc";
 import { DEFAULT_SETTINGS, type HistoryItem } from "../../lib/types";
@@ -21,12 +21,16 @@ vi.mock("../../lib/ipc", async () => {
     checkOsPermissions: vi.fn(),
     openAccessibilitySettings: vi.fn(),
     onSettingsChanged: vi.fn(),
+    onOpenSettingsTab: vi.fn(),
   };
 });
 
 describe("SettingsWindow", () => {
+  let openTabHandler: ((tab: string) => void) | null = null;
+
   beforeEach(() => {
     vi.clearAllMocks();
+    openTabHandler = null;
     vi.mocked(ipc.getSettings).mockResolvedValue({ ...DEFAULT_SETTINGS });
     vi.mocked(ipc.saveSettings).mockImplementation(async (s) => s);
     vi.mocked(ipc.getKeyStatus).mockResolvedValue({
@@ -59,6 +63,10 @@ describe("SettingsWindow", () => {
     });
     vi.mocked(ipc.openAccessibilitySettings).mockResolvedValue();
     vi.mocked(ipc.onSettingsChanged).mockResolvedValue(() => {});
+    vi.mocked(ipc.onOpenSettingsTab).mockImplementation(async (cb) => {
+      openTabHandler = cb;
+      return () => {};
+    });
   });
 
   it("manages provider config, OS Keychain key save/delete, and Test Connection", async () => {
@@ -189,10 +197,15 @@ describe("SettingsWindow", () => {
 
     expect(screen.getByText("Hello sir")).toBeInTheDocument();
 
-    // Copy history item
-    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    // Copy history item translation and source
+    fireEvent.click(screen.getByRole("button", { name: "Copy Translation" }));
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith("Hello sir");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy Source" }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith("Xin chào anh");
     });
 
     // Clear history
@@ -242,5 +255,56 @@ describe("SettingsWindow", () => {
         screen.getByText("Windows Administrator (UIPI) Behavior")
       ).toBeInTheDocument();
     });
+  });
+
+  it("BUG-01: switches directly to permissions tab on qt://open-settings-tab", async () => {
+    render(<SettingsWindow />);
+    await waitFor(() => expect(ipc.onOpenSettingsTab).toHaveBeenCalled());
+
+    expect(
+      screen.getByRole("tab", { name: "Provider & API Keys" })
+    ).toHaveAttribute("aria-selected", "true");
+
+    await act(async () => {
+      openTabHandler?.("permissions");
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("tab", { name: "Permissions" })
+      ).toHaveAttribute("aria-selected", "true");
+    });
+    expect(
+      screen.getByText("macOS Accessibility Permission")
+    ).toBeInTheDocument();
+  });
+
+  it("BUG-07: maps punctuation keys in Hotkey Recorder and stops recording on blur", async () => {
+    render(<SettingsWindow />);
+    await waitFor(() => expect(ipc.getSettings).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole("tab", { name: "Shortcuts & Behavior" }));
+
+    const recorderBtn = screen.getByLabelText("Record hotkey");
+    fireEvent.click(recorderBtn);
+    expect(recorderBtn).toHaveTextContent("Press keys...");
+
+    fireEvent.keyDown(recorderBtn, {
+      key: ".",
+      code: "Period",
+      ctrlKey: true,
+      altKey: true,
+    });
+
+    expect(
+      (screen.getByLabelText("Global hotkey") as HTMLInputElement).value
+    ).toBe("CommandOrControl+Alt+.");
+
+    // Blur stops active recording
+    fireEvent.click(recorderBtn);
+    expect(recorderBtn).toHaveTextContent("Press keys...");
+    fireEvent.blur(recorderBtn);
+    expect(recorderBtn).toHaveTextContent("Record Hotkey");
   });
 });

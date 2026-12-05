@@ -58,6 +58,12 @@ jobs:
         working-directory: src-tauri
         run: cargo test
 
+      - name: Rust Security Audit (cargo-audit)
+        uses: rustsec/audit-check@v2.0.0
+        with:
+          working-directory: src-tauri
+          token: ${{ secrets.GITHUB_TOKEN }}
+
   bundle-installers:
     name: Build Installer (${{ matrix.platform }})
     needs: quality-and-test
@@ -96,6 +102,25 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         with:
           args: ${{ matrix.args }}
+
+      - name: Verify Installer Size Budget (< 30 MB per NFR-02)
+        shell: bash
+        run: |
+          MAX_BYTES=$((30 * 1024 * 1024))
+          FOUND=0
+          while IFS= read -r -d '' f; do
+            FOUND=1
+            SIZE=$(wc -c < "$f" | tr -d ' ')
+            echo "Installer: $f ($SIZE bytes)"
+            if [ "$SIZE" -ge "$MAX_BYTES" ]; then
+              echo "ERROR: $f exceeds 30 MB budget ($SIZE >= $MAX_BYTES)"
+              exit 1
+            fi
+          done < <(find src-tauri/target -type f \( -name "*.dmg" -o -name "*.msi" \) -print0)
+          if [ "$FOUND" -eq 0 ]; then
+            echo "ERROR: No .dmg or .msi artifacts produced"
+            exit 1
+          fi
 
       - name: Upload Installer Artifacts
         uses: actions/upload-artifact@v4

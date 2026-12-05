@@ -17,6 +17,7 @@ import {
 } from "./types";
 
 export type AppWindowLabel = "floating-bar" | "settings";
+export type SettingsTab = "provider" | "shortcuts" | "history" | "permissions";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -241,11 +242,50 @@ export async function openAccessibilitySettings(): Promise<void> {
   return invoke<void>("open_accessibility_settings");
 }
 
-export async function openSettingsWindow(): Promise<void> {
+export async function openSettingsWindow(tab?: SettingsTab): Promise<void> {
   if (!isTauriRuntime()) {
     return;
   }
-  return invoke<void>("open_settings_window");
+  return invoke<void>("open_settings_window", { tab: tab ?? null });
+}
+
+export async function onOpenSettingsTab(
+  handler: (tab: string) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<string>("qt://open-settings-tab", (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (!text) {
+    return false;
+  }
+  try {
+    if (navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below if Clipboard API is unavailable or denied
+  }
+  try {
+    const el = document.createElement("textarea");
+    el.value = text;
+    el.setAttribute("readonly", "");
+    el.style.position = "fixed";
+    el.style.opacity = "0";
+    document.body.appendChild(el);
+    el.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(el);
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 export async function onSessionOpened(

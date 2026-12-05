@@ -33,11 +33,13 @@ vi.mock("../../lib/ipc", async () => {
 describe("FloatingBar", () => {
   let sessionOpenedHandler: ((s: AppSettings) => void) | null = null;
   let settingsChangedHandler: ((s: AppSettings) => void) | null = null;
+  let barMovedHandler: ((pos: { x: number; y: number }) => void) | null = null;
 
   beforeEach(() => {
     vi.clearAllMocks();
     sessionOpenedHandler = null;
     settingsChangedHandler = null;
+    barMovedHandler = null;
 
     vi.mocked(ipc.getSettings).mockResolvedValue({ ...DEFAULT_SETTINGS });
     vi.mocked(ipc.saveSettings).mockImplementation(async (s) => s);
@@ -53,6 +55,7 @@ describe("FloatingBar", () => {
       warningMessage: null,
     });
     vi.mocked(ipc.cancelSession).mockResolvedValue();
+    vi.mocked(ipc.saveBarPosition).mockResolvedValue();
     vi.mocked(ipc.openSettingsWindow).mockResolvedValue();
     vi.mocked(ipc.openAccessibilitySettings).mockResolvedValue();
     vi.mocked(ipc.onSessionOpened).mockImplementation(async (cb) => {
@@ -63,7 +66,10 @@ describe("FloatingBar", () => {
       settingsChangedHandler = cb;
       return () => {};
     });
-    vi.mocked(ipc.onBarMoved).mockResolvedValue(() => {});
+    vi.mocked(ipc.onBarMoved).mockImplementation(async (cb) => {
+      barMovedHandler = cb;
+      return () => {};
+    });
   });
 
   afterEach(() => {
@@ -325,9 +331,10 @@ describe("FloatingBar", () => {
       screen.getByRole("button", { name: "Grant Accessibility" })
     );
     expect(ipc.openAccessibilitySettings).toHaveBeenCalledTimes(1);
+    expect(ipc.openSettingsWindow).toHaveBeenCalledWith("permissions");
 
     fireEvent.click(screen.getByRole("button", { name: "Open Settings" }));
-    expect(ipc.openSettingsWindow).toHaveBeenCalledTimes(1);
+    expect(ipc.openSettingsWindow).toHaveBeenLastCalledWith("permissions");
   });
 
   it("preserves draft and offers Open Settings on auth error", async () => {
@@ -353,7 +360,7 @@ describe("FloatingBar", () => {
     expect(sourceTextarea.value).toBe("Xin chào");
 
     fireEvent.click(screen.getByRole("button", { name: "Open Settings" }));
-    expect(ipc.openSettingsWindow).toHaveBeenCalledTimes(1);
+    expect(ipc.openSettingsWindow).toHaveBeenCalledWith("provider");
   });
 
   it("cancels session on Esc and resets state on qt://session-opened", async () => {
@@ -421,5 +428,109 @@ describe("FloatingBar", () => {
 
     expect(writeText).toHaveBeenCalledWith("Hello team");
     expect(copyBtn).toHaveTextContent("Copied");
+  });
+
+  it("BUG-02: ignores programmatic onBarMoved events and saves only after user drags header", async () => {
+    vi.useFakeTimers();
+    render(<FloatingBar />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Programmatic position update (e.g., Rust set_position on hotkey open)
+    act(() => {
+      barMovedHandler?.({ x: 400, y: 600 });
+      vi.advanceTimersByTime(500);
+    });
+    expect(ipc.saveBarPosition).not.toHaveBeenCalled();
+
+    // User initiates drag on the drag handle in header
+    const dragHandle = screen.getByTitle("Drag bar");
+    fireEvent.mouseDown(dragHandle);
+    act(() => {
+      barMovedHandler?.({ x: 520, y: 640 });
+      vi.advanceTimersByTime(250);
+    });
+    expect(ipc.saveBarPosition).toHaveBeenCalledTimes(1);
+    expect(ipc.saveBarPosition).toHaveBeenCalledWith({ x: 520, y: 640 });
+  });
+
+  it("BUG-06: clears stale edited preview on language/tone change when livePreviewEnabled is false", async () => {
+    vi.mocked(ipc.getSettings).mockResolvedValue({
+      ...DEFAULT_SETTINGS,
+      livePreviewEnabled: false,
+    });
+
+    render(<FloatingBar />);
+    await waitFor(() => expect(ipc.getSettings).toHaveBeenCalled());
+
+    const sourceTextarea = screen.getByLabelText("Source text");
+    const previewTextarea = screen.getByLabelText(
+      "Translated preview"
+    ) as HTMLTextAreaElement;
+
+    fireEvent.change(sourceTextarea, { target: { value: "Chào" } });
+    fireEvent.change(previewTextarea, { target: { value: "Old manual edit" } });
+    expect(previewTextarea.value).toBe("Old manual edit");
+
+    // Change target language via picker while livePreviewEnabled === false
+    fireEvent.change(screen.getByLabelText("Target language"), {
+      target: { value: "Pt" },
+    });
+
+    await waitFor(() => {
+      expect(ipc.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ targetLang: "Pt" })
+      );
+    });
+    expect(previewTextarea.value).toBe("");
+
+    // Also verify qt://settings-changed clears stale manual preview
+    fireEvent.change(previewTextarea, { target: { value: "Another manual edit" } });
+    act(() => {
+      settingsChangedHandler?.({
+        ...DEFAULT_SETTINGS,
+        livePreviewEnabled: false,
+        targetLang: "Tet",
+        tone: "Formal",
+      });
+    });
+    expect(previewTextarea.value).toBe("");
+
+    // Pressing Enter now translates fresh for Tet / Formal
+    fireEvent.keyDown(sourceTextarea, { key: "Enter" });
+    await waitFor(() => {
+      expect(ipc.translatePreview).toHaveBeenCalledWith({
+        text: "Chào",
+        sourceLang: "Vi",
+        targetLang: "Tet",
+        tone: "Formal",
+      });
+    });
+  });
+
+  it("BUG-08: counts Unicode scalar characters rather than UTF-16 code units for emojis", async () => {
+    vi.mocked(ipc.getSettings).mockResolvedValue({
+      ...DEFAULT_SETTINGS,
+      maxInputChars: 5,
+    });
+
+    render(<FloatingBar />);
+    await waitFor(() => expect(ipc.getSettings).toHaveBeenCalled());
+
+    // 5 emojis = 10 UTF-16 code units, but 5 Unicode scalar characters
+    const fiveEmojis = "😀😃😄😁😆";
+    expect(fiveEmojis.length).toBe(10);
+
+    const sourceTextarea = screen.getByLabelText("Source text");
+    fireEvent.change(sourceTextarea, { target: { value: fiveEmojis } });
+
+    expect(screen.getByText("5 / 5")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    // 6th emoji exceeds limit (6 / 5)
+    fireEvent.change(sourceTextarea, { target: { value: `${fiveEmojis}😅` } });
+    expect(screen.getByText("6 / 5")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("6 / 5");
   });
 });

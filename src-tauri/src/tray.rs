@@ -277,7 +277,7 @@ fn handle_tray_menu_event(app: &AppHandle, id: &str) {
             orchestrator::show_floating_bar(app, false);
             Ok(())
         }
-        ID_OPEN_SETTINGS => orchestrator::open_settings_window(app),
+        ID_OPEN_SETTINGS => orchestrator::open_settings_window(app, None),
         ID_QUIT => {
             app.exit(0);
             Ok(())

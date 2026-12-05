@@ -16,6 +16,12 @@ fn simulate_paste_blocking() -> Result<(), AppError> {
     let mut enigo = Enigo::new(&Settings::default())
         .map_err(|e| AppError::FocusOrPasteError(format!("Failed to initialize keyboard: {e}")))?;
 
+    // Release any lingering modifier keys from the global hotkey or user chord
+    // before sending the paste shortcut.
+    for key in [Key::Alt, Key::Control, Key::Shift, Key::Meta] {
+        let _ = enigo.key(key, Direction::Release);
+    }
+
     #[cfg(target_os = "macos")]
     let modifier = Key::Meta;
     #[cfg(not(target_os = "macos"))]

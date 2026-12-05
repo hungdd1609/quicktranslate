@@ -11,6 +11,21 @@ use crate::translator::{TranslateRequest, TranslateResponse, Translator};
 
 pub const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com";
 
+pub fn validate_gemini_model(model: &str) -> Result<String, AppError> {
+    let trimmed = model.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(AppError::InvalidEndpoint(
+            "Invalid Gemini model name. Only ASCII letters, digits, '-', '_', and '.' are allowed."
+                .into(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
 #[derive(Clone)]
 pub struct GeminiTranslator {
     client: reqwest::Client,
@@ -41,17 +56,12 @@ impl GeminiTranslator {
                 provider: ProviderKind::Gemini.display_name().to_string(),
             });
         }
-        let trimmed_model = model.trim();
-        if trimmed_model.is_empty() {
-            return Err(AppError::ConfigError(
-                "Gemini model name cannot be empty.".into(),
-            ));
-        }
+        let validated_model = validate_gemini_model(&model)?;
 
         Ok(Self {
             client,
             api_key: SecretText::new(trimmed_key),
-            model: trimmed_model.to_string(),
+            model: validated_model,
             base_url: base_url.trim_end_matches('/').to_string(),
         })
     }

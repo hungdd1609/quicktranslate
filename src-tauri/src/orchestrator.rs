@@ -21,12 +21,13 @@ use crate::os_focus::{self, TargetWindowHandle};
 use crate::secrets::SecretManager;
 use crate::telemetry::SecretText;
 use crate::translator::{
-    build_translator_for_provider, execute_translation, TranslateRequest,
+    build_http_client, build_translator_for_provider, execute_translation, TranslateRequest,
 };
 use crate::tray::{self, TrayMenuHandles};
 
 pub const EVENT_SESSION_OPENED: &str = "qt://session-opened";
 pub const EVENT_SETTINGS_CHANGED: &str = "qt://settings-changed";
+pub const EVENT_OPEN_SETTINGS_TAB: &str = "qt://open-settings-tab";
 
 pub struct AppState {
     pub settings_repo: SettingsRepository,
@@ -51,9 +52,7 @@ impl AppState {
             AppSettings::default()
         });
 
-        let http_client = reqwest::Client::builder()
-            .build()
-            .map_err(|e| AppError::ConfigError(format!("Failed to build HTTP client: {e}")))?;
+        let http_client = build_http_client(false, true)?;
 
         Ok(Self {
             settings_repo,
@@ -189,12 +188,15 @@ pub fn show_floating_bar(app: &AppHandle, capture_target: bool) {
         // Capture foreground app BEFORE showing Floating Bar steals focus.
         let target = os_focus::capture_target_window();
         state.set_target_window(target);
+    } else {
+        // Clear any stale target window when opened from the Tray menu.
+        state.set_target_window(None);
     }
 
     let settings = state.current_settings().unwrap_or_default();
 
     if let Some(window) = app.get_webview_window("floating-bar") {
-        let _ = window.set_visible_on_all_workspaces(true);
+        os_focus::configure_floating_panel(&window);
         position_floating_bar(app, &window, settings.floating_bar_position);
         let _ = window.show();
         let _ = window.set_focus();
@@ -259,11 +261,14 @@ fn position_floating_bar(
     }
 }
 
-pub fn open_settings_window(app: &AppHandle) -> Result<(), AppError> {
+pub fn open_settings_window(app: &AppHandle, tab: Option<String>) -> Result<(), AppError> {
     if let Some(window) = app.get_webview_window("settings") {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+    }
+    if let Some(tab_name) = tab {
+        let _ = app.emit(EVENT_OPEN_SETTINGS_TAB, tab_name);
     }
     Ok(())
 }
@@ -431,36 +436,57 @@ pub async fn commit_translation(
         });
     }
 
-    let target_window = state.take_target_window();
-    if let Some(ref handle) = target_window {
-        if os_focus::is_uipi_blocked(handle) {
-            clipboard_backend.write_text(&req.translated_text)?;
-            record_commit_history(&state.history_store, settings.history_enabled, &req);
-            return Ok(CommitOutcome {
-                pasted: false,
-                copied_fallback: true,
-                warning_message: Some(
-                    "Target window is running as Administrator — press Ctrl+V manually to paste."
-                        .into(),
-                ),
-            });
-        }
+    let Some(target_handle) = state.take_target_window() else {
+        clipboard_backend.write_text(&req.translated_text)?;
+        record_commit_history(&state.history_store, settings.history_enabled, &req);
+        return Ok(CommitOutcome {
+            pasted: false,
+            copied_fallback: true,
+            warning_message: Some(
+                "No target window was captured. Translation copied to clipboard — press Cmd+V / Ctrl+V to paste."
+                    .into(),
+            ),
+        });
+    };
+
+    if os_focus::is_uipi_blocked(&target_handle) {
+        clipboard_backend.write_text(&req.translated_text)?;
+        record_commit_history(&state.history_store, settings.history_enabled, &req);
+        return Ok(CommitOutcome {
+            pasted: false,
+            copied_fallback: true,
+            warning_message: Some(
+                "Target window is running as Administrator — press Ctrl+V manually to paste."
+                    .into(),
+            ),
+        });
     }
 
     if let Some(window) = app.get_webview_window("floating-bar") {
         let _ = window.hide();
     }
 
+    // Verify focus actually returned to the captured target window BEFORE touching
+    // the clipboard or sending Cmd+V / Ctrl+V.
+    if let Err(focus_err) = os_focus::restore_target_window(&target_handle) {
+        if let Some(window) = app.get_webview_window("floating-bar") {
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+        clipboard_backend.write_text(&req.translated_text)?;
+        record_commit_history(&state.history_store, settings.history_enabled, &req);
+        return Ok(CommitOutcome {
+            pasted: false,
+            copied_fallback: true,
+            warning_message: Some(focus_err.user_message()),
+        });
+    }
+
     let paste_res = execute_with_clipboard_guard(
         &clipboard_backend,
         &req.translated_text,
         POST_PASTE_RESTORE_DELAY,
-        || async {
-            if let Some(ref handle) = target_window {
-                os_focus::restore_target_window(handle)?;
-            }
-            os_focus::paste::simulate_paste().await
-        },
+        || async { os_focus::paste::simulate_paste().await },
     )
     .await;
 
@@ -475,7 +501,7 @@ pub async fn commit_translation(
         }
         Err(err) => {
             // Preserve user's draft in Floating Bar and keep target handle for retry.
-            state.set_target_window(target_window);
+            state.set_target_window(Some(target_handle));
             if let Some(window) = app.get_webview_window("floating-bar") {
                 let _ = window.show();
                 let _ = window.set_focus();

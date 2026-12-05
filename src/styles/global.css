@@ -916,6 +916,13 @@ code {
   white-space: pre-wrap;
 }
 
+.history-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .permission-card {
   padding: 16px;
   border-radius: var(--qt-radius-md);

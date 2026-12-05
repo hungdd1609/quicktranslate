@@ -113,3 +113,13 @@ pub fn open_accessibility_settings() -> Result<(), AppError> {
         Ok(())
     }
 }
+
+/// Applies platform-specific window configuration so the Floating Translate Bar
+/// stays on top across Spaces / fullscreen apps without stealing activation unexpectedly.
+pub fn configure_floating_panel(window: &tauri::WebviewWindow) {
+    let _ = window.set_visible_on_all_workspaces(true);
+    #[cfg(target_os = "macos")]
+    {
+        macos::configure_macos_floating_panel(window);
+    }
+}

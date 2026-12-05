@@ -70,6 +70,20 @@ pub trait Translator: Send + Sync {
     }
 }
 
+/// Builds a hardened `reqwest::Client` that never follows HTTP redirects (`Policy::none()`)
+/// so an `https://` provider cannot redirect to `http://` or internal SSRF targets.
+pub fn build_http_client(no_proxy: bool, https_only: bool) -> Result<reqwest::Client, AppError> {
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .https_only(https_only);
+    if no_proxy {
+        builder = builder.no_proxy();
+    }
+    builder
+        .build()
+        .map_err(|e| AppError::ConfigError(format!("Failed to build HTTP client: {e}")))
+}
+
 /// Builds a concrete `Translator` for the specified `ProviderKind`.
 pub fn build_translator_for_provider(
     provider: ProviderKind,
@@ -92,10 +106,7 @@ pub fn build_translator_for_provider(
         ProviderKind::OpenAiCompat => {
             let effective_client = if openai_compat::is_loopback_url(&settings.openai_compat.base_url)
             {
-                reqwest::Client::builder()
-                    .no_proxy()
-                    .build()
-                    .unwrap_or_else(|_| client.clone())
+                build_http_client(true, false)?
             } else {
                 client.clone()
             };
@@ -223,10 +234,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn test_client() -> reqwest::Client {
-        reqwest::Client::builder()
-            .no_proxy()
-            .build()
-            .expect("test reqwest client")
+        build_http_client(true, false).expect("test reqwest client")
     }
 
     fn sample_req(text: &str) -> TranslateRequest {
@@ -467,5 +475,81 @@ mod tests {
                 max: 5000
             }
         ));
+    }
+
+    #[test]
+    fn openai_compat_endpoint_validation_rejects_credentials_query_and_fragment() {
+        assert!(matches!(
+            validate_endpoint_url("https://user:pass@api.openai.com/v1"),
+            Err(AppError::InvalidEndpoint(_))
+        ));
+        assert!(matches!(
+            validate_endpoint_url("https://user@api.openai.com/v1"),
+            Err(AppError::InvalidEndpoint(_))
+        ));
+        assert!(matches!(
+            validate_endpoint_url("https://api.openai.com/v1?key=leak"),
+            Err(AppError::InvalidEndpoint(_))
+        ));
+        assert!(matches!(
+            validate_endpoint_url("https://api.openai.com/v1#frag"),
+            Err(AppError::InvalidEndpoint(_))
+        ));
+    }
+
+    #[test]
+    fn gemini_model_validation_rejects_path_traversal_and_query_chars() {
+        assert!(matches!(
+            GeminiTranslator::new(test_client(), "key".into(), "../../evil".into()),
+            Err(AppError::InvalidEndpoint(_))
+        ));
+        assert!(matches!(
+            GeminiTranslator::new(test_client(), "key".into(), "gemini-2.5-flash?key=1".into()),
+            Err(AppError::InvalidEndpoint(_))
+        ));
+        assert!(matches!(
+            GeminiTranslator::new(test_client(), "key".into(), "   ".into()),
+            Err(AppError::InvalidEndpoint(_))
+        ));
+        assert!(GeminiTranslator::new(
+            test_client(),
+            "key".into(),
+            "gemini-2.5-flash_preview.1".into()
+        )
+        .is_ok());
+    }
+
+    #[tokio::test]
+    async fn http_client_does_not_follow_redirects() {
+        let target_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{ "message": { "content": "SSRF reached" } }]
+            })))
+            .expect(0)
+            .mount(&target_server)
+            .await;
+
+        let redirect_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(307).insert_header("location", target_server.uri()),
+            )
+            .mount(&redirect_server)
+            .await;
+
+        let translator = OpenAiCompatibleTranslator::new(
+            test_client(),
+            format!("{}/v1", redirect_server.uri()),
+            "gpt-4o-mini".into(),
+            None,
+        )
+        .expect("build translator");
+
+        let err = execute_translation(&translator, sample_req("Xin chào"), CancellationToken::new())
+            .await
+            .expect_err("redirect must not be followed");
+        assert!(matches!(err, AppError::ProviderError(_)));
     }
 }

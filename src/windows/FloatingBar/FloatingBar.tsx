@@ -3,6 +3,7 @@ import { useImeSafeInput } from "../../hooks/useImeSafeInput";
 import {
   cancelSession,
   commitTranslation,
+  copyTextToClipboard,
   getSettings,
   isAuthErrorCode,
   onBarMoved,
@@ -40,32 +41,8 @@ function makeTranslationKey(
   return `${sourceLang}:${targetLang}:${tone}:${text}`;
 }
 
-async function copyTextToClipboard(text: string): Promise<boolean> {
-  if (!text) {
-    return false;
-  }
-  try {
-    if (navigator?.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fallback below if Clipboard API is unavailable or denied
-  }
-  try {
-    const el = document.createElement("textarea");
-    el.value = text;
-    el.setAttribute("readonly", "");
-    el.style.position = "fixed";
-    el.style.opacity = "0";
-    document.body.appendChild(el);
-    el.select();
-    const ok = document.execCommand("copy");
-    document.body.removeChild(el);
-    return ok;
-  } catch {
-    return false;
-  }
+function countUnicodeChars(text: string): number {
+  return Array.from(text).length;
 }
 
 export function FloatingBar() {
@@ -85,6 +62,8 @@ export function FloatingBar() {
   const previewSeqRef = useRef(0);
   const moveSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isUserDraggingRef = useRef(false);
+  const dragWindowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -107,10 +86,11 @@ export function FloatingBar() {
         return;
       }
 
-      if (text.length > settingsRef.current.maxInputChars) {
+      const charCount = countUnicodeChars(text);
+      if (charCount > settingsRef.current.maxInputChars) {
         setError({
           code: "INPUT_TOO_LONG",
-          message: `Input exceeds ${settingsRef.current.maxInputChars} characters (${text.length} / ${settingsRef.current.maxInputChars}).`,
+          message: `Input exceeds ${settingsRef.current.maxInputChars} characters (${charCount} / ${settingsRef.current.maxInputChars}).`,
         });
         return;
       }
@@ -173,6 +153,11 @@ export function FloatingBar() {
 
     void onSessionOpened((fresh) => {
       previewSeqRef.current += 1;
+      isUserDraggingRef.current = false;
+      if (dragWindowTimerRef.current !== null) {
+        clearTimeout(dragWindowTimerRef.current);
+        dragWindowTimerRef.current = null;
+      }
       setSettings(fresh);
       setSourceText("");
       setTranslatedText("");
@@ -197,25 +182,32 @@ export function FloatingBar() {
         prev.sourceLang !== fresh.sourceLang ||
         prev.targetLang !== fresh.targetLang ||
         prev.tone !== fresh.tone;
-      if (
-        langOrToneChanged &&
-        fresh.livePreviewEnabled &&
-        sourceTextRef.current.trim().length > 0 &&
-        sourceTextRef.current.length <= fresh.maxInputChars
-      ) {
+      if (langOrToneChanged) {
         setIsPreviewManuallyEdited(false);
-        void runPreview(
-          sourceTextRef.current,
-          fresh.sourceLang,
-          fresh.targetLang,
-          fresh.tone
-        );
+        setLastTranslatedKey("");
+        if (!fresh.livePreviewEnabled) {
+          setTranslatedText("");
+          setLatencyMs(null);
+        } else if (
+          sourceTextRef.current.trim().length > 0 &&
+          countUnicodeChars(sourceTextRef.current) <= fresh.maxInputChars
+        ) {
+          void runPreview(
+            sourceTextRef.current,
+            fresh.sourceLang,
+            fresh.targetLang,
+            fresh.tone
+          );
+        }
       }
     }).then((fn) => {
       unlistenSettings = fn;
     });
 
     void onBarMoved((pos) => {
+      if (!isUserDraggingRef.current) {
+        return;
+      }
       if (moveSaveTimerRef.current !== null) {
         clearTimeout(moveSaveTimerRef.current);
       }
@@ -240,6 +232,9 @@ export function FloatingBar() {
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
       }
+      if (dragWindowTimerRef.current !== null) {
+        clearTimeout(dragWindowTimerRef.current);
+      }
     };
   }, [runPreview]);
 
@@ -263,10 +258,11 @@ export function FloatingBar() {
       return;
     }
 
-    if (currentText.length > settings.maxInputChars) {
+    const currentCharCount = countUnicodeChars(currentText);
+    if (currentCharCount > settings.maxInputChars) {
       setError({
         code: "INPUT_TOO_LONG",
-        message: `Input exceeds ${settings.maxInputChars} characters (${currentText.length} / ${settings.maxInputChars}).`,
+        message: `Input exceeds ${settings.maxInputChars} characters (${currentCharCount} / ${settings.maxInputChars}).`,
       });
       return;
     }
@@ -357,10 +353,11 @@ export function FloatingBar() {
       setIsPreviewManuallyEdited(false);
       setWarning(null);
 
-      if (nextValue.length > settingsRef.current.maxInputChars) {
+      const nextCharCount = countUnicodeChars(nextValue);
+      if (nextCharCount > settingsRef.current.maxInputChars) {
         setError({
           code: "INPUT_TOO_LONG",
-          message: `Input exceeds ${settingsRef.current.maxInputChars} characters (${nextValue.length} / ${settingsRef.current.maxInputChars}).`,
+          message: `Input exceeds ${settingsRef.current.maxInputChars} characters (${nextCharCount} / ${settingsRef.current.maxInputChars}).`,
         });
       } else {
         setError(null);
@@ -411,6 +408,7 @@ export function FloatingBar() {
     async (nextSettings: AppSettings) => {
       setSettings(nextSettings);
       setIsPreviewManuallyEdited(false);
+      setLastTranslatedKey("");
       try {
         const saved = await saveSettings(nextSettings);
         setSettings(saved);
@@ -419,9 +417,16 @@ export function FloatingBar() {
         return;
       }
 
+      if (!nextSettings.livePreviewEnabled) {
+        ime.cancelPendingDebounce();
+        setTranslatedText("");
+        setLatencyMs(null);
+        return;
+      }
+
       if (
         sourceTextRef.current.trim().length > 0 &&
-        sourceTextRef.current.length <= nextSettings.maxInputChars
+        countUnicodeChars(sourceTextRef.current) <= nextSettings.maxInputChars
       ) {
         ime.cancelPendingDebounce();
         void runPreview(
@@ -434,6 +439,27 @@ export function FloatingBar() {
     },
     [ime, runPreview]
   );
+
+  const markUserDragStart = useCallback((e: React.SyntheticEvent<HTMLElement>) => {
+    const targetTag = (e.target as HTMLElement | null)?.tagName;
+    if (
+      targetTag === "BUTTON" ||
+      targetTag === "SELECT" ||
+      targetTag === "OPTION" ||
+      targetTag === "INPUT" ||
+      targetTag === "TEXTAREA"
+    ) {
+      return;
+    }
+    isUserDraggingRef.current = true;
+    if (dragWindowTimerRef.current !== null) {
+      clearTimeout(dragWindowTimerRef.current);
+    }
+    dragWindowTimerRef.current = setTimeout(() => {
+      isUserDraggingRef.current = false;
+      dragWindowTimerRef.current = null;
+    }, 1500);
+  }, []);
 
   const handleSourceLangChange = (nextSource: SourceLanguage) => {
     let nextTarget = settings.targetLang;
@@ -521,14 +547,20 @@ export function FloatingBar() {
     }
   };
 
-  const isOverLimit = sourceText.length > settings.maxInputChars;
+  const sourceCharCount = countUnicodeChars(sourceText);
+  const isOverLimit = sourceCharCount > settings.maxInputChars;
   const showAccessibilityButton =
     Boolean(warning) && /accessibility/i.test(warning ?? "");
 
   return (
     <div className="floating-bar-root">
       <div className="floating-bar-shell">
-        <header className="fb-header" data-tauri-drag-region>
+        <header
+          className="fb-header"
+          data-tauri-drag-region
+          onPointerDown={markUserDragStart}
+          onMouseDown={markUserDragStart}
+        >
           <div className="fb-brand-drag" data-tauri-drag-region title="Drag bar">
             <span className="fb-drag-dots" aria-hidden="true" data-tauri-drag-region>
               ⋮⋮
@@ -635,7 +667,7 @@ export function FloatingBar() {
               <span
                 className={`fb-char-count ${isOverLimit ? "is-over" : ""}`}
               >
-                {sourceText.length} / {settings.maxInputChars}
+                {sourceCharCount} / {settings.maxInputChars}
               </span>
               {ime.isComposing && (
                 <span className="fb-badge fb-badge-muted">IME</span>
@@ -706,6 +738,7 @@ export function FloatingBar() {
                   className="fb-banner-btn"
                   onClick={() => {
                     void openAccessibilitySettings();
+                    void openSettingsWindow("permissions");
                   }}
                 >
                   Grant Accessibility
@@ -717,7 +750,9 @@ export function FloatingBar() {
                   type="button"
                   className="fb-banner-btn"
                   onClick={() => {
-                    void openSettingsWindow();
+                    void openSettingsWindow(
+                      warning ? "permissions" : "provider"
+                    );
                   }}
                 >
                   Open Settings

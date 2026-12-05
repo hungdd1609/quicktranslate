@@ -2,16 +2,19 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   checkOsPermissions,
   clearHistory,
+  copyTextToClipboard,
   deleteApiKey,
   getHistory,
   getKeyStatus,
   getSettings,
+  onOpenSettingsTab,
   onSettingsChanged,
   openAccessibilitySettings,
   parseIpcError,
   saveSettings,
   setApiKey,
   testProviderConnection,
+  type SettingsTab,
 } from "../../lib/ipc";
 import {
   DEFAULT_SETTINGS,
@@ -28,7 +31,41 @@ import {
   type Tone,
 } from "../../lib/types";
 
-type SettingsTab = "provider" | "shortcuts" | "history" | "permissions";
+const VALID_TABS: SettingsTab[] = [
+  "provider",
+  "shortcuts",
+  "history",
+  "permissions",
+];
+
+function isValidSettingsTab(value: string | null): value is SettingsTab {
+  return value !== null && VALID_TABS.includes(value as SettingsTab);
+}
+
+function getInitialSettingsTab(): SettingsTab {
+  if (typeof window !== "undefined") {
+    const params = new URLSearchParams(window.location.search);
+    const paramTab = params.get("tab");
+    if (isValidSettingsTab(paramTab)) {
+      return paramTab;
+    }
+  }
+  return "provider";
+}
+
+const CODE_PUNCTUATION_MAP: Record<string, string> = {
+  Period: ".",
+  Comma: ",",
+  Slash: "/",
+  Semicolon: ";",
+  Quote: "'",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Minus: "-",
+  Equal: "=",
+  Backquote: "`",
+  Backslash: "\\",
+};
 
 const SOURCE_LANGUAGES: SourceLanguage[] = ["Auto", "Vi", "En", "Pt", "Tet"];
 const TARGET_LANGUAGES: TargetLanguage[] = ["En", "Vi", "Pt", "Tet"];
@@ -70,6 +107,8 @@ function formatAcceleratorFromKeyEvent(
     mainKey = e.code.slice(3).toUpperCase();
   } else if (e.code.startsWith("Digit")) {
     mainKey = e.code.slice(5);
+  } else if (e.code in CODE_PUNCTUATION_MAP) {
+    mainKey = CODE_PUNCTUATION_MAP[e.code];
   } else if (mainKey === " ") {
     mainKey = "Space";
   } else if (mainKey.length === 1) {
@@ -93,20 +132,8 @@ function getKeyStatusBadge(status: KeyStatus | null): {
   return { label: "Loaded from Env Var", toneClass: "status-env" };
 }
 
-async function copyText(text: string): Promise<boolean> {
-  try {
-    if (navigator?.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fallback below
-  }
-  return false;
-}
-
 export function SettingsWindow() {
-  const [activeTab, setActiveTab] = useState<SettingsTab>("provider");
+  const [activeTab, setActiveTab] = useState<SettingsTab>(getInitialSettingsTab);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const lastSavedSettingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
 
@@ -123,7 +150,7 @@ export function SettingsWindow() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const [historyItems, setHistoryItems] = useState<HistoryItem[]>([]);
-  const [copiedHistoryId, setCopiedHistoryId] = useState<string | null>(null);
+  const [copiedHistoryKey, setCopiedHistoryKey] = useState<string | null>(null);
 
   const [permissions, setPermissions] = useState<OsPermissionStatus | null>(
     null
@@ -179,6 +206,7 @@ export function SettingsWindow() {
     void refreshPermissions();
 
     let unlistenSettings: (() => void) | undefined;
+    let unlistenOpenTab: (() => void) | undefined;
     void onSettingsChanged((fresh) => {
       setSettings(fresh);
       lastSavedSettingsRef.current = fresh;
@@ -186,9 +214,25 @@ export function SettingsWindow() {
       unlistenSettings = fn;
     });
 
+    void onOpenSettingsTab((tab) => {
+      if (isValidSettingsTab(tab)) {
+        setActiveTab(tab);
+        setErrorMessage(null);
+        setStatusMessage(null);
+        if (tab === "history") {
+          void loadHistoryItems();
+        } else if (tab === "permissions") {
+          void refreshPermissions();
+        }
+      }
+    }).then((fn) => {
+      unlistenOpenTab = fn;
+    });
+
     return () => {
       mounted = false;
       unlistenSettings?.();
+      unlistenOpenTab?.();
     };
   }, [loadHistoryItems, loadKeyStatusFor, refreshPermissions]);
 
@@ -387,12 +431,17 @@ export function SettingsWindow() {
     }
   };
 
-  const handleCopyHistoryItem = async (item: HistoryItem) => {
-    const ok = await copyText(item.translatedText);
+  const handleCopyHistoryField = async (
+    itemId: string,
+    field: "source" | "target",
+    text: string
+  ) => {
+    const ok = await copyTextToClipboard(text);
     if (ok) {
-      setCopiedHistoryId(item.id);
+      const key = `${itemId}:${field}`;
+      setCopiedHistoryKey(key);
       setTimeout(() => {
-        setCopiedHistoryId((curr) => (curr === item.id ? null : curr));
+        setCopiedHistoryKey((curr) => (curr === key ? null : curr));
       }, 1500);
     }
   };
@@ -673,6 +722,7 @@ export function SettingsWindow() {
                     aria-label="Record hotkey"
                     className={`btn-secondary ${isRecordingHotkey ? "is-recording" : ""}`}
                     onClick={() => setIsRecordingHotkey((v) => !v)}
+                    onBlur={() => setIsRecordingHotkey(false)}
                     onKeyDown={handleHotkeyKeyDown}
                   >
                     {isRecordingHotkey
@@ -902,15 +952,38 @@ export function SettingsWindow() {
                     <p className="history-source">{item.sourceText}</p>
                     <div className="history-target-row">
                       <p className="history-target">{item.translatedText}</p>
-                      <button
-                        type="button"
-                        className="btn-secondary btn-sm"
-                        onClick={() => {
-                          void handleCopyHistoryItem(item);
-                        }}
-                      >
-                        {copiedHistoryId === item.id ? "Copied" : "Copy"}
-                      </button>
+                      <div className="history-actions">
+                        <button
+                          type="button"
+                          className="btn-ghost btn-sm"
+                          onClick={() => {
+                            void handleCopyHistoryField(
+                              item.id,
+                              "source",
+                              item.sourceText
+                            );
+                          }}
+                        >
+                          {copiedHistoryKey === `${item.id}:source`
+                            ? "Copied"
+                            : "Copy Source"}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary btn-sm"
+                          onClick={() => {
+                            void handleCopyHistoryField(
+                              item.id,
+                              "target",
+                              item.translatedText
+                            );
+                          }}
+                        >
+                          {copiedHistoryKey === `${item.id}:target`
+                            ? "Copied"
+                            : "Copy Translation"}
+                        </button>
+                      </div>
                     </div>
                   </li>
                 ))}

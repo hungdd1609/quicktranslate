@@ -98,6 +98,6 @@ pub fn open_accessibility_settings() -> Result<(), AppError> {
 }
 
 #[tauri::command]
-pub fn open_settings_window(app: AppHandle) -> Result<(), AppError> {
-    orchestrator::open_settings_window(&app)
+pub fn open_settings_window(app: AppHandle, tab: Option<String>) -> Result<(), AppError> {
+    orchestrator::open_settings_window(&app, tab)
 }

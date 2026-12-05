@@ -1,4 +1,5 @@
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -403,7 +404,29 @@ fn atomic_write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         Uuid::new_v4()
     );
     let tmp_path = path.with_file_name(tmp_name);
-    fs::write(&tmp_path, bytes)?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))?;
+    }
+
+    #[cfg(not(unix))]
+    {
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
 
     #[cfg(target_os = "windows")]
     if path.exists() {
@@ -536,5 +559,35 @@ mod tests {
         store.clear().expect("clear history");
         assert!(!path.exists());
         assert!(store.load().expect("empty after clear").is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn settings_and_history_files_use_0600_permissions_on_unix() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().expect("tempdir");
+        let settings_path = dir.path().join("settings.json");
+        let history_path = dir.path().join("history.json");
+
+        let repo = SettingsRepository::new(settings_path.clone());
+        repo.save(&AppSettings::default()).expect("save settings");
+        let settings_mode = fs::metadata(&settings_path)
+            .expect("settings metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(settings_mode, 0o600);
+
+        let store = HistoryStore::new(history_path.clone());
+        store
+            .record_if_enabled(true, make_history_item(1))
+            .expect("save history");
+        let history_mode = fs::metadata(&history_path)
+            .expect("history metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(history_mode, 0o600);
     }
 }
