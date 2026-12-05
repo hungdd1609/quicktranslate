@@ -93,8 +93,8 @@ pub fn clear_history(state: State<'_, AppState>) -> Result<(), AppError> {
 }
 
 #[tauri::command]
-pub fn check_os_permissions() -> OsPermissionStatus {
-    os_focus::check_os_permissions()
+pub fn check_os_permissions(app: AppHandle) -> OsPermissionStatus {
+    os_focus::check_os_permissions_with_app(Some(&app))
 }
 
 #[tauri::command]

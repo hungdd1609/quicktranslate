@@ -12,14 +12,83 @@ const FOCUS_POLL_INTERVAL: Duration = Duration::from_millis(15);
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
     fn AXIsProcessTrusted() -> bool;
+    fn AXIsProcessTrustedWithOptions(options: *const std::ffi::c_void) -> bool;
+    fn CGRequestListenEventAccess() -> bool;
+    static kAXTrustedCheckOptionPrompt: *const std::ffi::c_void;
 }
 
-pub fn is_accessibility_granted() -> bool {
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    static kCFBooleanTrue: *const std::ffi::c_void;
+    fn CFDictionaryCreate(
+        allocator: *const std::ffi::c_void,
+        keys: *const *const std::ffi::c_void,
+        values: *const *const std::ffi::c_void,
+        num_values: isize,
+        key_callbacks: *const std::ffi::c_void,
+        value_callbacks: *const std::ffi::c_void,
+    ) -> *const std::ffi::c_void;
+    fn CFRelease(cf: *const std::ffi::c_void);
+}
+
+/// Direct in-process check without spawning a helper process (used by `--check-ax-trust`).
+pub fn raw_process_ax_trusted() -> bool {
     // SAFETY: `AXIsProcessTrusted` is a thread-safe C ABI function in ApplicationServices.
     unsafe { AXIsProcessTrusted() }
 }
 
+/// Checks Accessibility trust, bypassing HIServices' stale per-process negative cache on macOS
+/// by running a lightweight `--check-ax-trust` child check when the parent process cached `false`.
+/// Returns `(granted, newly_granted_needs_relaunch)`.
+pub fn check_accessibility_trust_live() -> (bool, bool) {
+    if raw_process_ax_trusted() {
+        return (true, false);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Ok(status) = std::process::Command::new(exe)
+            .arg("--check-ax-trust")
+            .status()
+        {
+            if status.success() {
+                return (true, true);
+            }
+        }
+    }
+    (false, false)
+}
+
+pub fn is_accessibility_granted() -> bool {
+    check_accessibility_trust_live().0
+}
+
 pub fn open_accessibility_settings() -> Result<(), AppError> {
+    if !is_accessibility_granted() {
+        // Clear any stale ad-hoc CDHash entry from an earlier build so macOS registers
+        // the current `/Applications/QuickTranslate.app` binary cleanly.
+        let _ = std::process::Command::new("/usr/bin/tccutil")
+            .args(["reset", "Accessibility", "com.quicktranslate.desktop"])
+            .status();
+    }
+
+    // Trigger macOS's native Accessibility & Input Monitoring registration prompts for this exact binary.
+    unsafe {
+        let keys = [kAXTrustedCheckOptionPrompt];
+        let values = [kCFBooleanTrue];
+        let dict = CFDictionaryCreate(
+            std::ptr::null(),
+            keys.as_ptr(),
+            values.as_ptr(),
+            1,
+            std::ptr::null(),
+            std::ptr::null(),
+        );
+        if !dict.is_null() {
+            let _ = AXIsProcessTrustedWithOptions(dict);
+            CFRelease(dict);
+        }
+        let _ = CGRequestListenEventAccess();
+    }
+
     std::process::Command::new("/usr/bin/open")
         .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
         .spawn()

@@ -82,6 +82,13 @@ pub fn run() {
 
             if let Some(bar_window) = app.get_webview_window("floating-bar") {
                 os_focus::configure_floating_panel(&bar_window);
+                let app_handle = app.handle().clone();
+                bar_window.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        orchestrator::cancel_session(&app_handle);
+                    }
+                });
             }
 
             #[cfg(target_os = "macos")]

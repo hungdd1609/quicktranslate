@@ -85,7 +85,6 @@ extern "C" {
     );
     fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
 
-    fn AXIsProcessTrusted() -> bool;
     fn AXUIElementCreateSystemWide() -> AXUIElementRef;
     fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
     fn AXUIElementCopyAttributeValue(
@@ -226,6 +225,31 @@ fn frontmost_pid() -> Option<i32> {
     })
 }
 
+fn is_element_editable(el: AXUIElementRef) -> Option<bool> {
+    if let Some(subrole) = copy_ax_attribute(el, "AXSubrole").and_then(|v| cf_as_string(&v)) {
+        if subrole == "AXSecureTextField" {
+            return Some(false);
+        }
+    }
+
+    if let Some(role) = copy_ax_attribute(el, "AXRole").and_then(|v| cf_as_string(&v)) {
+        if matches!(
+            role.as_str(),
+            "AXTextField" | "AXTextArea" | "AXSearchField" | "AXComboBox"
+        ) {
+            return Some(true);
+        }
+    }
+
+    if let Some(editable) = copy_ax_attribute(el, "AXEditable").and_then(|v| cf_as_bool(&v)) {
+        if editable {
+            return Some(true);
+        }
+    }
+
+    None
+}
+
 fn is_editable_input_focused() -> bool {
     // SAFETY: `AXUIElementCreateSystemWide()` returns a retained AXUIElementRef.
     let Some(sys_guard) = CfGuard::new(unsafe { AXUIElementCreateSystemWide() } as CFTypeRef)
@@ -233,33 +257,20 @@ fn is_editable_input_focused() -> bool {
         return false;
     };
 
-    let Some(focused_guard) = copy_ax_attribute(sys_guard.0 as AXUIElementRef, "AXFocusedUIElement")
-    else {
-        return false;
-    };
+    let mut current_guard =
+        copy_ax_attribute(sys_guard.0 as AXUIElementRef, "AXFocusedUIElement");
 
-    let focused = focused_guard.0 as AXUIElementRef;
-
-    // Never intercept password / secure input fields.
-    if let Some(subrole) = copy_ax_attribute(focused, "AXSubrole").and_then(|v| cf_as_string(&v)) {
-        if subrole == "AXSecureTextField" {
-            return false;
+    // Walk up to 4 ancestor levels so rich `contenteditable` editors (WhatsApp Web, Teams,
+    // Gmail, Slack, Jira, Notion) whose focused node is an inner paragraph/span are detected.
+    for _ in 0..4 {
+        let Some(guard) = current_guard else {
+            break;
+        };
+        let el = guard.0 as AXUIElementRef;
+        if let Some(decision) = is_element_editable(el) {
+            return decision;
         }
-    }
-
-    if let Some(role) = copy_ax_attribute(focused, "AXRole").and_then(|v| cf_as_string(&v)) {
-        if matches!(
-            role.as_str(),
-            "AXTextField" | "AXTextArea" | "AXSearchField" | "AXComboBox"
-        ) {
-            return true;
-        }
-    }
-
-    if let Some(editable) = copy_ax_attribute(focused, "AXEditable").and_then(|v| cf_as_bool(&v)) {
-        if editable {
-            return true;
-        }
+        current_guard = copy_ax_attribute(el, "AXParent");
     }
 
     false
@@ -435,8 +446,10 @@ pub fn start(app: AppHandle, state: Arc<InputWatcherState>) {
         .name("qt-macos-input-watcher".into())
         .spawn(move || {
             loop {
-                // SAFETY: Thread-safe ApplicationServices check.
-                let trusted = unsafe { AXIsProcessTrusted() };
+                let (trusted, needs_relaunch) = crate::os_focus::macos::check_accessibility_trust_live();
+                if trusted && needs_relaunch {
+                    app.restart();
+                }
                 if !trusted {
                     thread::sleep(Duration::from_secs(2));
                     continue;

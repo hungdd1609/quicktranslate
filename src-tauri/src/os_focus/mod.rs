@@ -74,18 +74,41 @@ pub fn is_uipi_blocked(handle: &TargetWindowHandle) -> bool {
     }
 }
 
-/// Queries OS accessibility/paste permissions.
-pub fn check_os_permissions() -> OsPermissionStatus {
+/// Direct in-process Accessibility check used by `--check-ax-trust` CLI flag.
+pub fn raw_process_ax_trusted() -> bool {
     #[cfg(target_os = "macos")]
     {
+        macos::raw_process_ax_trusted()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+/// Queries OS accessibility/paste permissions (and triggers seamless relaunch on macOS if
+/// TCC was newly granted while the current PID held a stale negative HIServices cache).
+pub fn check_os_permissions_with_app(app: Option<&tauri::AppHandle>) -> OsPermissionStatus {
+    #[cfg(target_os = "macos")]
+    {
+        let (granted, needs_relaunch) = macos::check_accessibility_trust_live();
+        if granted && needs_relaunch {
+            if let Some(handle) = app.cloned() {
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(350));
+                    handle.restart();
+                });
+            }
+        }
         OsPermissionStatus {
             platform: "macos".to_string(),
-            accessibility_granted: macos::is_accessibility_granted(),
+            accessibility_granted: granted,
             can_open_accessibility_settings: true,
         }
     }
     #[cfg(target_os = "windows")]
     {
+        let _ = app;
         OsPermissionStatus {
             platform: "windows".to_string(),
             accessibility_granted: true,
@@ -94,12 +117,18 @@ pub fn check_os_permissions() -> OsPermissionStatus {
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
+        let _ = app;
         OsPermissionStatus {
             platform: "other".to_string(),
             accessibility_granted: true,
             can_open_accessibility_settings: false,
         }
     }
+}
+
+/// Queries OS accessibility/paste permissions.
+pub fn check_os_permissions() -> OsPermissionStatus {
+    check_os_permissions_with_app(None)
 }
 
 /// Opens OS Accessibility settings (macOS Privacy & Security -> Accessibility).

@@ -89,6 +89,7 @@ fn has_ephemeral_ide_proxy() -> bool {
 pub fn build_http_client(no_proxy: bool, https_only: bool) -> Result<reqwest::Client, AppError> {
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        .tcp_keepalive(Duration::from_secs(30))
         .https_only(https_only);
     if no_proxy || has_ephemeral_ide_proxy() {
         builder = builder.no_proxy();
