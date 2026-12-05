@@ -600,6 +600,10 @@ pub async fn commit_translation(
         });
     }
 
+    // Give the target app's runloop a brief beat (~35ms) after regaining foreground
+    // so its focused text field caret is ready before Cmd+V / Ctrl+V arrives.
+    tokio::time::sleep(std::time::Duration::from_millis(35)).await;
+
     let paste_res = execute_with_clipboard_guard(
         &clipboard_backend,
         &req.translated_text,
