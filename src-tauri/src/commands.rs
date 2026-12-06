@@ -106,3 +106,8 @@ pub fn open_accessibility_settings() -> Result<(), AppError> {
 pub fn open_settings_window(app: AppHandle, tab: Option<String>) -> Result<(), AppError> {
     orchestrator::open_settings_window(&app, tab)
 }
+
+#[tauri::command]
+pub fn set_floating_bar_expanded(app: AppHandle, expanded: bool) -> Result<(), AppError> {
+    orchestrator::set_floating_bar_expanded(&app, expanded)
+}

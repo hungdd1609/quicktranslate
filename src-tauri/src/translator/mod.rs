@@ -63,8 +63,8 @@ pub trait Translator: Send + Sync {
         let req = TranslateRequest {
             request_id: Uuid::new_v4(),
             text: SecretText::new("Xin chào"),
-            source_lang: SourceLanguage::Vi,
-            target_lang: TargetLanguage::En,
+            source_lang: "vi".to_string(),
+            target_lang: "en".to_string(),
             tone: Tone::Neutral,
             max_input_chars: 100,
         };
@@ -190,8 +190,8 @@ pub async fn execute_translation_with_timeout(
 
     let started = Instant::now();
     let request_id = req.request_id;
-    let source_lang = req.source_lang;
-    let target_lang = req.target_lang;
+    let source_lang = req.source_lang.clone();
+    let target_lang = req.target_lang.clone();
     let tone = req.tone;
 
     let result = tokio::select! {
@@ -265,8 +265,8 @@ mod tests {
         TranslateRequest {
             request_id: Uuid::new_v4(),
             text: SecretText::new(text),
-            source_lang: SourceLanguage::Vi,
-            target_lang: TargetLanguage::En,
+            source_lang: "vi".to_string(),
+            target_lang: "en".to_string(),
             tone: Tone::Neutral,
             max_input_chars: 5000,
         }

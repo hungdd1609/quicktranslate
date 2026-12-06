@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { LanguagePicker } from "../../components/LanguagePicker";
 import {
   checkOsPermissions,
   clearHistory,
@@ -18,18 +19,19 @@ import {
   type SettingsTab,
 } from "../../lib/ipc";
 import {
+  getLanguageOption,
+  normalizeLanguageCode,
+  pushRecentLanguage,
+} from "../../lib/languages";
+import {
   DEFAULT_SETTINGS,
   PROVIDER_LABELS,
-  SOURCE_LANGUAGE_LABELS,
-  TARGET_LANGUAGE_LABELS,
   TONE_LABELS,
   type AppSettings,
   type HistoryItem,
   type KeyStatus,
   type OsPermissionStatus,
   type ProviderKind,
-  type SourceLanguage,
-  type TargetLanguage,
   type Tone,
 } from "../../lib/types";
 
@@ -69,8 +71,6 @@ const CODE_PUNCTUATION_MAP: Record<string, string> = {
   Backslash: "\\",
 };
 
-const SOURCE_LANGUAGES: SourceLanguage[] = ["Auto", "Vi", "En", "Pt", "Tet"];
-const TARGET_LANGUAGES: TargetLanguage[] = ["En", "Vi", "Pt", "Tet"];
 const TONES: Tone[] = ["Neutral", "Formal", "Casual"];
 const TOGGLE_MODE_PRESETS = [
   "CommandOrControl+;",
@@ -162,6 +162,9 @@ export function SettingsWindow() {
 
   const [isRecordingHotkey, setIsRecordingHotkey] = useState(false);
   const [isRecordingToggleHotkey, setIsRecordingToggleHotkey] = useState(false);
+  const [settingsLangPicker, setSettingsLangPicker] = useState<
+    "source" | "target" | null
+  >(null);
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -348,29 +351,49 @@ export function SettingsWindow() {
     }
   };
 
-  const handleDefaultSourceChange = (nextSource: SourceLanguage) => {
-    setSettings((prev) => {
-      let nextTarget = prev.targetLang;
-      if (nextSource !== "Auto" && nextSource === prev.targetLang) {
-        nextTarget =
-          prev.sourceLang !== "Auto"
-            ? prev.sourceLang
-            : nextSource === "Vi"
-              ? "En"
-              : "Vi";
-      }
-      return { ...prev, sourceLang: nextSource, targetLang: nextTarget };
-    });
-  };
+  const handleSettingsLangSelect = (pickedCode: string) => {
+    const mode = settingsLangPicker;
+    if (!mode) {
+      return;
+    }
 
-  const handleDefaultTargetChange = (nextTarget: TargetLanguage) => {
     setSettings((prev) => {
-      let nextSource = prev.sourceLang;
-      if (prev.sourceLang !== "Auto" && nextTarget === prev.sourceLang) {
-        nextSource = prev.targetLang;
+      const curSource = normalizeLanguageCode(prev.sourceLang, true);
+      const curTarget = normalizeLanguageCode(prev.targetLang, false);
+      const recentBase =
+        prev.recentLanguages ?? DEFAULT_SETTINGS.recentLanguages;
+
+      let nextSource = curSource;
+      let nextTarget = curTarget;
+      let nextRecent = recentBase;
+
+      if (mode === "source") {
+        nextSource = normalizeLanguageCode(pickedCode, true);
+        if (nextSource !== "auto" && nextSource === curTarget) {
+          nextTarget =
+            curSource !== "auto"
+              ? curSource
+              : nextSource === "vi"
+                ? "en"
+                : "vi";
+        }
+        nextRecent = pushRecentLanguage(recentBase, nextSource);
+      } else {
+        nextTarget = normalizeLanguageCode(pickedCode, false);
+        if (curSource !== "auto" && nextTarget === curSource) {
+          nextSource = curTarget;
+        }
+        nextRecent = pushRecentLanguage(recentBase, nextTarget);
       }
-      return { ...prev, sourceLang: nextSource, targetLang: nextTarget };
+
+      return {
+        ...prev,
+        sourceLang: nextSource,
+        targetLang: nextTarget,
+        recentLanguages: nextRecent,
+      };
     });
+    setSettingsLangPicker(null);
   };
 
   const handleHotkeyKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
@@ -931,42 +954,54 @@ export function SettingsWindow() {
               </div>
 
               <div className="two-col-grid">
-                <label className="form-field">
+                <div className="form-field">
                   <span className="field-label">Default Source Language</span>
-                  <select
+                  <button
+                    type="button"
                     aria-label="Default source language"
-                    className="text-input"
-                    value={settings.sourceLang}
-                    onChange={(e) =>
-                      handleDefaultSourceChange(e.target.value as SourceLanguage)
-                    }
+                    className="text-input settings-lang-trigger"
+                    onClick={() => setSettingsLangPicker("source")}
                   >
-                    {SOURCE_LANGUAGES.map((lang) => (
-                      <option key={lang} value={lang}>
-                        {SOURCE_LANGUAGE_LABELS[lang]}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    <span>
+                      {normalizeLanguageCode(settings.sourceLang, true) ===
+                      "auto"
+                        ? "Auto Detect"
+                        : getLanguageOption(settings.sourceLang).name}
+                    </span>
+                    <span aria-hidden="true">▾</span>
+                  </button>
+                </div>
 
-                <label className="form-field">
+                <div className="form-field">
                   <span className="field-label">Default Target Language</span>
-                  <select
+                  <button
+                    type="button"
                     aria-label="Default target language"
-                    className="text-input"
-                    value={settings.targetLang}
-                    onChange={(e) =>
-                      handleDefaultTargetChange(e.target.value as TargetLanguage)
-                    }
+                    className="text-input settings-lang-trigger"
+                    onClick={() => setSettingsLangPicker("target")}
                   >
-                    {TARGET_LANGUAGES.map((lang) => (
-                      <option key={lang} value={lang}>
-                        {TARGET_LANGUAGE_LABELS[lang]}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    <span>{getLanguageOption(settings.targetLang).name}</span>
+                    <span aria-hidden="true">▾</span>
+                  </button>
+                </div>
               </div>
+
+              {settingsLangPicker !== null && (
+                <LanguagePicker
+                  mode={settingsLangPicker}
+                  selectedCode={
+                    settingsLangPicker === "source"
+                      ? settings.sourceLang
+                      : settings.targetLang
+                  }
+                  recentCodes={
+                    settings.recentLanguages ?? DEFAULT_SETTINGS.recentLanguages
+                  }
+                  variant="modal"
+                  onSelect={handleSettingsLangSelect}
+                  onClose={() => setSettingsLangPicker(null)}
+                />
+              )}
 
               <label className="form-field">
                 <span className="field-label">Default Tone</span>
@@ -1125,7 +1160,12 @@ export function SettingsWindow() {
                   <li key={item.id} className="history-item">
                     <div className="history-item-meta">
                       <span className="history-pair">
-                        {item.sourceLang} → {item.targetLang} · {item.tone}
+                        {(normalizeLanguageCode(item.sourceLang, true) ===
+                        "auto"
+                          ? "Auto Detect"
+                          : getLanguageOption(item.sourceLang).name)}{" "}
+                        → {getLanguageOption(item.targetLang).name} ·{" "}
+                        {item.tone}
                       </span>
                       <span className="history-time">
                         {new Date(item.timestampMs).toLocaleString()}

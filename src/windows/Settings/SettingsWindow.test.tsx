@@ -249,6 +249,9 @@ describe("SettingsWindow", () => {
     });
 
     expect(screen.getByText("Hello sir")).toBeInTheDocument();
+    expect(
+      screen.getByText("Vietnamese → English · Formal")
+    ).toBeInTheDocument();
 
     // Copy history item translation and source
     fireEvent.click(screen.getByRole("button", { name: "Copy Translation" }));
@@ -421,5 +424,45 @@ describe("SettingsWindow", () => {
 
     // Rolled back to last saved toggleModeHotkey
     expect(toggleInput.value).toBe("CommandOrControl+'");
+  });
+
+  it("Feature #1: configures default source and target languages from 105+ languages via modal LanguagePicker", async () => {
+    render(<SettingsWindow />);
+    await waitFor(() => expect(ipc.getSettings).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole("tab", { name: "Shortcuts & Behavior" }));
+
+    const sourceBtn = screen.getByLabelText("Default source language");
+    const targetBtn = screen.getByLabelText("Default target language");
+    expect(sourceBtn).toHaveTextContent("Vietnamese");
+    expect(targetBtn).toHaveTextContent("English");
+
+    // Pick Korean as default target language via Vietnamese search keyword
+    fireEvent.click(targetBtn);
+    const searchInput = screen.getByLabelText("Search languages");
+    fireEvent.change(searchInput, { target: { value: "han quoc" } });
+    fireEvent.click(screen.getByRole("option", { name: /Korean/i }));
+
+    expect(targetBtn).toHaveTextContent("Korean");
+
+    // Picking Korean as source auto-swaps target back to Vietnamese
+    fireEvent.click(sourceBtn);
+    const searchInput2 = screen.getByLabelText("Search languages");
+    fireEvent.change(searchInput2, { target: { value: "한국어" } });
+    fireEvent.click(screen.getByRole("option", { name: /Korean/i }));
+
+    expect(sourceBtn).toHaveTextContent("Korean");
+    expect(targetBtn).toHaveTextContent("Vietnamese");
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Preferences" }));
+    await waitFor(() => {
+      expect(ipc.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sourceLang: "ko",
+          targetLang: "vi",
+          recentLanguages: expect.arrayContaining(["ko"]),
+        })
+      );
+    });
   });
 });

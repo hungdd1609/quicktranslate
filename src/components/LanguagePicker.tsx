@@ -1,0 +1,222 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  AUTO_LANGUAGE_OPTION,
+  getLanguageOption,
+  normalizeLanguageCode,
+  searchLanguages,
+  type LanguageOption,
+} from "../lib/languages";
+
+export interface LanguagePickerProps {
+  mode: "source" | "target";
+  selectedCode: string;
+  recentCodes: string[];
+  onSelect: (code: string) => void;
+  onClose: () => void;
+  variant?: "compact" | "modal";
+}
+
+export function LanguagePicker({
+  mode,
+  selectedCode,
+  recentCodes,
+  onSelect,
+  onClose,
+  variant = "compact",
+}: LanguagePickerProps) {
+  const includeAuto = mode === "source";
+  const normalizedSelected = normalizeLanguageCode(selectedCode, includeAuto);
+
+  const [query, setQuery] = useState("");
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    searchInputRef.current?.focus();
+  }, [mode]);
+
+  const filtered = useMemo(
+    () => searchLanguages(query, includeAuto),
+    [query, includeAuto]
+  );
+
+  const quickChips = useMemo(() => {
+    const chips: LanguageOption[] = [];
+    const seen = new Set<string>();
+
+    if (includeAuto) {
+      chips.push(AUTO_LANGUAGE_OPTION);
+      seen.add(AUTO_LANGUAGE_OPTION.code);
+    }
+
+    for (const rawCode of recentCodes) {
+      const code = normalizeLanguageCode(rawCode, false);
+      if (code && code !== "auto" && !seen.has(code)) {
+        seen.add(code);
+        chips.push(getLanguageOption(code));
+      }
+    }
+    return chips;
+  }, [includeAuto, recentCodes]);
+
+  const handleContainerKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    }
+  };
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+      return;
+    }
+    if (e.key === "Enter" && filtered.length > 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      onSelect(filtered[0].code);
+    }
+  };
+
+  const panel = (
+    <div
+      className={`lp-panel lp-variant-${variant}`}
+      role="dialog"
+      aria-modal={variant === "modal" ? "true" : undefined}
+      aria-label={
+        mode === "source" ? "Select source language" : "Select target language"
+      }
+      onKeyDown={handleContainerKeyDown}
+    >
+      <div className="lp-search-row">
+        <span className="lp-search-icon" aria-hidden="true">
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <circle cx="11" cy="11" r="8" />
+            <path d="m21 21-4.3-4.3" />
+          </svg>
+        </span>
+        <input
+          ref={searchInputRef}
+          type="text"
+          autoFocus
+          aria-label="Search languages"
+          className="lp-search-input"
+          placeholder="Search 105+ languages (e.g. Japanese, tiếng Nhật, ja)..."
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={handleSearchKeyDown}
+        />
+        {query && (
+          <button
+            type="button"
+            className="lp-clear-btn"
+            aria-label="Clear language search"
+            title="Clear search"
+            onClick={() => {
+              setQuery("");
+              searchInputRef.current?.focus();
+            }}
+          >
+            ×
+          </button>
+        )}
+        <button
+          type="button"
+          className="lp-close-btn"
+          aria-label="Close language picker"
+          title="Close"
+          onClick={onClose}
+        >
+          ×
+        </button>
+      </div>
+
+      {query.trim() === "" && quickChips.length > 0 && (
+        <div className="lp-recent-row" aria-label="Recent languages">
+          <span className="lp-recent-label">Recent</span>
+          <div className="lp-recent-chips">
+            {quickChips.map((chip) => {
+              const isSelected = chip.code === normalizedSelected;
+              return (
+                <button
+                  key={chip.code}
+                  type="button"
+                  className={`lp-chip ${isSelected ? "is-active" : ""}`}
+                  aria-pressed={isSelected}
+                  onClick={() => onSelect(chip.code)}
+                >
+                  {chip.code === "auto" ? "Auto Detect" : chip.name}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      <div
+        className="lp-grid"
+        role="listbox"
+        aria-label="All languages"
+      >
+        {filtered.length === 0 ? (
+          <div className="lp-empty">No matching languages found.</div>
+        ) : (
+          filtered.map((opt) => {
+            const isSelected = opt.code === normalizedSelected;
+            const showNative =
+              opt.nativeName &&
+              opt.nativeName.toLowerCase() !== opt.name.toLowerCase();
+            return (
+              <button
+                key={opt.code}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                className={`lp-option ${isSelected ? "is-selected" : ""}`}
+                onClick={() => onSelect(opt.code)}
+              >
+                <span className="lp-option-check" aria-hidden="true">
+                  {isSelected ? "✓" : ""}
+                </span>
+                <span className="lp-option-labels">
+                  <span className="lp-option-name">{opt.name}</span>
+                  {showNative && (
+                    <span className="lp-option-native">{opt.nativeName}</span>
+                  )}
+                </span>
+              </button>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+
+  if (variant === "modal") {
+    return (
+      <div
+        className="lp-modal-backdrop"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) {
+            onClose();
+          }
+        }}
+      >
+        {panel}
+      </div>
+    );
+  }
+
+  return panel;
+}

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { LanguagePicker } from "../../components/LanguagePicker";
 import { useImeSafeInput } from "../../hooks/useImeSafeInput";
 import {
   cancelSession,
@@ -17,12 +18,16 @@ import {
   saveBarPosition,
   saveSettings,
   setAutoIntercept,
+  setFloatingBarExpanded,
   translatePreview,
 } from "../../lib/ipc";
 import {
+  getLanguageOption,
+  normalizeLanguageCode,
+  pushRecentLanguage,
+} from "../../lib/languages";
+import {
   DEFAULT_SETTINGS,
-  SOURCE_LANGUAGE_LABELS,
-  TARGET_LANGUAGE_LABELS,
   TONE_LABELS,
   type AppSettings,
   type IpcErrorPayload,
@@ -33,8 +38,6 @@ import {
   type Tone,
 } from "../../lib/types";
 
-const SOURCE_LANGUAGES: SourceLanguage[] = ["Auto", "Vi", "En", "Pt", "Tet"];
-const TARGET_LANGUAGES: TargetLanguage[] = ["En", "Vi", "Pt", "Tet"];
 const TONES: Tone[] = ["Neutral", "Formal", "Casual"];
 
 const COMPACT_PROVIDER_LABELS: Record<ProviderKind, string> = {
@@ -69,6 +72,9 @@ export function FloatingBar() {
   const [warning, setWarning] = useState<string | null>(null);
   const [copiedNotice, setCopiedNotice] = useState(false);
   const [offCopiedNotice, setOffCopiedNotice] = useState(false);
+  const [activeLangPicker, setActiveLangPicker] = useState<
+    "source" | "target" | null
+  >(null);
 
   const sourceInputRef = useRef<HTMLTextAreaElement | null>(null);
   const previewSeqRef = useRef(0);
@@ -191,6 +197,8 @@ export function FloatingBar() {
       setError(null);
       setWarning(null);
       setOffCopiedNotice(false);
+      setActiveLangPicker(null);
+      void setFloatingBarExpanded(false);
       setIsTranslating(false);
       setIsCommitting(false);
 
@@ -337,6 +345,8 @@ export function FloatingBar() {
   const handleCancel = useCallback(async () => {
     previewSeqRef.current += 1;
     setIsTranslating(false);
+    setActiveLangPicker(null);
+    void setFloatingBarExpanded(false);
     try {
       await cancelSession();
     } catch {
@@ -432,6 +442,8 @@ export function FloatingBar() {
         setLatencyMs(null);
         setError(null);
         setWarning(null);
+        setActiveLangPicker(null);
+        void setFloatingBarExpanded(false);
       } else if (outcome.copiedFallback) {
         setWarning(
           "Translation copied to clipboard — press Ctrl+V / Cmd+V to paste."
@@ -573,43 +585,68 @@ export function FloatingBar() {
     }, 1500);
   }, []);
 
-  const handleSourceLangChange = (nextSource: SourceLanguage) => {
-    let nextTarget = settings.targetLang;
-    if (nextSource !== "Auto" && nextSource === settings.targetLang) {
-      nextTarget =
-        settings.sourceLang !== "Auto"
-          ? settings.sourceLang
-          : nextSource === "Vi"
-            ? "En"
-            : "Vi";
-    }
-    void persistAndRefreshPreview({
-      ...settings,
-      sourceLang: nextSource,
-      targetLang: nextTarget,
-    });
-  };
+  const openLangPicker = useCallback((next: "source" | "target" | null) => {
+    setActiveLangPicker(next);
+    void setFloatingBarExpanded(next !== null);
+  }, []);
 
-  const handleTargetLangChange = (nextTarget: TargetLanguage) => {
-    let nextSource = settings.sourceLang;
-    if (settings.sourceLang !== "Auto" && nextTarget === settings.sourceLang) {
-      nextSource = settings.targetLang;
+  const handlePickerSelect = (pickedCode: string) => {
+    const mode = activeLangPicker;
+    if (!mode) {
+      return;
     }
+
+    const curSource = normalizeLanguageCode(settings.sourceLang, true);
+    const curTarget = normalizeLanguageCode(settings.targetLang, false);
+    const recentBase =
+      settings.recentLanguages ?? DEFAULT_SETTINGS.recentLanguages;
+
+    let nextSource = curSource;
+    let nextTarget = curTarget;
+    let nextRecent = recentBase;
+
+    if (mode === "source") {
+      nextSource = normalizeLanguageCode(pickedCode, true);
+      if (nextSource !== "auto" && nextSource === curTarget) {
+        nextTarget =
+          curSource !== "auto"
+            ? curSource
+            : nextSource === "vi"
+              ? "en"
+              : "vi";
+      }
+      nextRecent = pushRecentLanguage(recentBase, nextSource);
+    } else {
+      nextTarget = normalizeLanguageCode(pickedCode, false);
+      if (curSource !== "auto" && nextTarget === curSource) {
+        nextSource = curTarget;
+      }
+      nextRecent = pushRecentLanguage(recentBase, nextTarget);
+    }
+
+    openLangPicker(null);
+    requestAnimationFrame(() => {
+      sourceInputRef.current?.focus();
+    });
+
     void persistAndRefreshPreview({
       ...settings,
       sourceLang: nextSource,
       targetLang: nextTarget,
+      recentLanguages: nextRecent,
     });
   };
 
   const handleSwapLanguages = () => {
-    const nextSource: SourceLanguage = settings.targetLang;
+    const curSource = normalizeLanguageCode(settings.sourceLang, true);
+    const curTarget = normalizeLanguageCode(settings.targetLang, false);
+    const nextSource: SourceLanguage = curTarget;
     const nextTarget: TargetLanguage =
-      settings.sourceLang === "Auto"
-        ? settings.targetLang === "Vi"
-          ? "En"
-          : "Vi"
-        : settings.sourceLang;
+      curSource === "auto"
+        ? curTarget === "vi"
+          ? "en"
+          : "vi"
+        : curSource;
 
     void persistAndRefreshPreview({
       ...settings,
@@ -682,6 +719,13 @@ export function FloatingBar() {
   const toggleModeShortcut = formatShortcutDisplay(
     settings.toggleModeHotkey || "CommandOrControl+;"
   );
+  const normalizedSource = normalizeLanguageCode(settings.sourceLang, true);
+  const normalizedTarget = normalizeLanguageCode(settings.targetLang, false);
+  const sourceDisplayName =
+    normalizedSource === "auto"
+      ? "Auto Detect"
+      : getLanguageOption(normalizedSource).name;
+  const targetDisplayName = getLanguageOption(normalizedTarget).name;
 
   return (
     <div className="floating-bar-root">
@@ -719,20 +763,20 @@ export function FloatingBar() {
           </button>
 
           <div className="fb-lang-group">
-            <select
+            <button
+              type="button"
               aria-label="Source language"
-              className="fb-select"
-              value={settings.sourceLang}
-              onChange={(e) =>
-                handleSourceLangChange(e.target.value as SourceLanguage)
+              aria-expanded={activeLangPicker === "source"}
+              className={`fb-lang-trigger ${activeLangPicker === "source" ? "is-open" : ""}`}
+              onClick={() =>
+                openLangPicker(activeLangPicker === "source" ? null : "source")
               }
             >
-              {SOURCE_LANGUAGES.map((lang) => (
-                <option key={lang} value={lang}>
-                  {SOURCE_LANGUAGE_LABELS[lang]}
-                </option>
-              ))}
-            </select>
+              <span className="fb-lang-trigger-label">{sourceDisplayName}</span>
+              <span className="fb-lang-chevron" aria-hidden="true">
+                ▾
+              </span>
+            </button>
 
             <button
               type="button"
@@ -744,20 +788,20 @@ export function FloatingBar() {
               ⇄
             </button>
 
-            <select
+            <button
+              type="button"
               aria-label="Target language"
-              className="fb-select"
-              value={settings.targetLang}
-              onChange={(e) =>
-                handleTargetLangChange(e.target.value as TargetLanguage)
+              aria-expanded={activeLangPicker === "target"}
+              className={`fb-lang-trigger ${activeLangPicker === "target" ? "is-open" : ""}`}
+              onClick={() =>
+                openLangPicker(activeLangPicker === "target" ? null : "target")
               }
             >
-              {TARGET_LANGUAGES.map((lang) => (
-                <option key={lang} value={lang}>
-                  {TARGET_LANGUAGE_LABELS[lang]}
-                </option>
-              ))}
-            </select>
+              <span className="fb-lang-trigger-label">{targetDisplayName}</span>
+              <span className="fb-lang-chevron" aria-hidden="true">
+                ▾
+              </span>
+            </button>
           </div>
 
           <div
@@ -823,7 +867,29 @@ export function FloatingBar() {
           </div>
         </header>
 
-        <div className="fb-panes">
+        {activeLangPicker !== null && (
+          <LanguagePicker
+            mode={activeLangPicker}
+            selectedCode={
+              activeLangPicker === "source"
+                ? normalizedSource
+                : normalizedTarget
+            }
+            recentCodes={
+              settings.recentLanguages ?? DEFAULT_SETTINGS.recentLanguages
+            }
+            variant="compact"
+            onSelect={handlePickerSelect}
+            onClose={() => {
+              openLangPicker(null);
+              requestAnimationFrame(() => {
+                sourceInputRef.current?.focus();
+              });
+            }}
+          />
+        )}
+
+        <div className={`fb-panes ${activeLangPicker !== null ? "is-hidden" : ""}`}>
           <div className="fb-pane">
             <textarea
               ref={sourceInputRef}

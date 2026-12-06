@@ -155,8 +155,8 @@ impl Translator for GeminiTranslator {
 
         let built = build_translation_prompt(
             req.text.expose_secret(),
-            req.source_lang,
-            req.target_lang,
+            &req.source_lang,
+            &req.target_lang,
             req.tone,
         );
 

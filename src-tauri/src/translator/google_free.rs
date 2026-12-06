@@ -3,8 +3,9 @@ use reqwest::StatusCode;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{ProviderKind, SourceLanguage, TargetLanguage};
+use crate::config::ProviderKind;
 use crate::error::AppError;
+use crate::language_catalog::{is_valid_lang_code, normalize_source_lang, normalize_target_lang};
 use crate::telemetry::SecretText;
 use crate::translator::openai_compat::validate_endpoint_url;
 use crate::translator::{TranslateRequest, TranslateResponse, Translator};
@@ -37,32 +38,20 @@ impl GoogleFreeTranslator {
         })
     }
 
-    fn source_code(lang: SourceLanguage) -> &'static str {
-        match lang {
-            SourceLanguage::Auto => "auto",
-            SourceLanguage::Vi => "vi",
-            SourceLanguage::En => "en",
-            SourceLanguage::Pt => "pt",
-            SourceLanguage::Tet => "tet",
+    fn endpoint(&self, source_lang: &str, target_lang: &str) -> Result<String, AppError> {
+        let sl = normalize_source_lang(source_lang);
+        let tl = normalize_target_lang(target_lang);
+        if !is_valid_lang_code(&sl) || !is_valid_lang_code(&tl) {
+            return Err(AppError::ConfigError(
+                "Unsupported language code for Google Translate.".into(),
+            ));
         }
-    }
-
-    fn target_code(lang: TargetLanguage) -> &'static str {
-        match lang {
-            TargetLanguage::En => "en",
-            TargetLanguage::Vi => "vi",
-            TargetLanguage::Pt => "pt",
-            TargetLanguage::Tet => "tet",
-        }
-    }
-
-    fn endpoint(&self, source_lang: SourceLanguage, target_lang: TargetLanguage) -> String {
-        format!(
+        Ok(format!(
             "{}/translate_a/single?client=gtx&sl={}&tl={}&dt=t&dj=1",
             self.base_url.trim_end_matches('/'),
-            Self::source_code(source_lang),
-            Self::target_code(target_lang)
-        )
+            sl,
+            tl
+        ))
     }
 }
 
@@ -114,7 +103,7 @@ impl Translator for GoogleFreeTranslator {
             return Err(AppError::Cancelled);
         }
 
-        let url = self.endpoint(req.source_lang, req.target_lang);
+        let url = self.endpoint(&req.source_lang, &req.target_lang)?;
         let form_body = format!("q={}", percent_encode_rfc3986(req.text.expose_secret()));
 
         let resp = self
@@ -187,12 +176,12 @@ mod tests {
         build_http_client(true, false).expect("test client")
     }
 
-    fn req(text: &str, sl: SourceLanguage, tl: TargetLanguage) -> TranslateRequest {
+    fn req(text: &str, sl: &str, tl: &str) -> TranslateRequest {
         TranslateRequest {
             request_id: Uuid::new_v4(),
             text: SecretText::new(text),
-            source_lang: sl,
-            target_lang: tl,
+            source_lang: sl.to_string(),
+            target_lang: tl.to_string(),
             tone: Tone::Neutral,
             max_input_chars: 5000,
         }
@@ -231,7 +220,7 @@ mod tests {
             GoogleFreeTranslator::new_with_base_url(test_client(), server.uri()).expect("build");
         let resp = execute_translation(
             &translator,
-            req("Xin chào cả nhóm", SourceLanguage::Vi, TargetLanguage::En),
+            req("Xin chào cả nhóm", "vi", "en"),
             CancellationToken::new(),
         )
         .await
@@ -262,11 +251,7 @@ mod tests {
             GoogleFreeTranslator::new_with_base_url(test_client(), server.uri()).expect("build");
         let resp = execute_translation(
             &translator,
-            req(
-                "Chào buổi sáng\nBạn khỏe không?",
-                SourceLanguage::Vi,
-                TargetLanguage::Tet,
-            ),
+            req("Chào buổi sáng\nBạn khỏe không?", "vi", "tet"),
             CancellationToken::new(),
         )
         .await
@@ -291,12 +276,57 @@ mod tests {
             GoogleFreeTranslator::new_with_base_url(test_client(), server.uri()).expect("build");
         let err = execute_translation(
             &translator,
-            req("Xin chào", SourceLanguage::Vi, TargetLanguage::En),
+            req("Xin chào", "vi", "en"),
             CancellationToken::new(),
         )
         .await
         .expect_err("expected rate limit");
 
         assert!(matches!(err, AppError::RateLimited));
+    }
+
+    #[tokio::test]
+    async fn translates_vi_to_ja_and_auto_to_zh_cn() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/translate_a/single"))
+            .and(query_param("sl", "vi"))
+            .and(query_param("tl", "ja"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "sentences": [{ "trans": "おはようございます" }]
+            })))
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/translate_a/single"))
+            .and(query_param("sl", "auto"))
+            .and(query_param("tl", "zh-CN"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "sentences": [{ "trans": "早上好" }]
+            })))
+            .mount(&server)
+            .await;
+
+        let translator =
+            GoogleFreeTranslator::new_with_base_url(test_client(), server.uri()).expect("build");
+
+        let ja_resp = execute_translation(
+            &translator,
+            req("Chào buổi sáng", "vi", "ja"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("vi->ja");
+        assert_eq!(ja_resp.translated_text.expose_secret(), "おはようございます");
+
+        let zh_resp = execute_translation(
+            &translator,
+            req("Good morning", "auto", "zh-CN"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("auto->zh-CN");
+        assert_eq!(zh_resp.translated_text.expose_secret(), "早上好");
     }
 }

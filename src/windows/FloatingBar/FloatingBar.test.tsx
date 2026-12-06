@@ -29,6 +29,7 @@ vi.mock("../../lib/ipc", async () => {
     saveBarPosition: vi.fn(),
     openSettingsWindow: vi.fn(),
     openAccessibilitySettings: vi.fn(),
+    setFloatingBarExpanded: vi.fn(),
     onSessionOpened: vi.fn(),
     onAppendCapturedText: vi.fn(),
     onSettingsChanged: vi.fn(),
@@ -72,6 +73,7 @@ describe("FloatingBar", () => {
     vi.mocked(ipc.saveBarPosition).mockResolvedValue();
     vi.mocked(ipc.openSettingsWindow).mockResolvedValue();
     vi.mocked(ipc.openAccessibilitySettings).mockResolvedValue();
+    vi.mocked(ipc.setFloatingBarExpanded).mockResolvedValue();
     vi.mocked(ipc.onSessionOpened).mockImplementation(async (cb) => {
       sessionOpenedHandler = cb;
       return () => {};
@@ -102,14 +104,10 @@ describe("FloatingBar", () => {
       await Promise.resolve();
     });
 
-    const sourceSelect = screen.getByLabelText(
-      "Source language"
-    ) as HTMLSelectElement;
-    const targetSelect = screen.getByLabelText(
-      "Target language"
-    ) as HTMLSelectElement;
-    expect(sourceSelect.value).toBe("Vi");
-    expect(targetSelect.value).toBe("En");
+    const sourceTrigger = screen.getByLabelText("Source language");
+    const targetTrigger = screen.getByLabelText("Target language");
+    expect(sourceTrigger).toHaveTextContent("Vietnamese");
+    expect(targetTrigger).toHaveTextContent("English");
 
     const sourceTextarea = screen.getByLabelText("Source text");
     fireEvent.change(sourceTextarea, { target: { value: "Chào cả nhóm" } });
@@ -123,8 +121,8 @@ describe("FloatingBar", () => {
 
     expect(ipc.translatePreview).toHaveBeenCalledWith({
       text: "Chào cả nhóm",
-      sourceLang: "Vi",
-      targetLang: "En",
+      sourceLang: "vi",
+      targetLang: "en",
       tone: "Neutral",
     });
 
@@ -135,7 +133,7 @@ describe("FloatingBar", () => {
     expect(screen.getByText("95 ms")).toBeInTheDocument();
   });
 
-  it("swaps languages and handles Auto -> Target swap cleanly while refreshing preview", async () => {
+  it("swaps languages and handles auto -> target swap cleanly while refreshing preview", async () => {
     render(<FloatingBar />);
     await waitFor(() => expect(ipc.getSettings).toHaveBeenCalled());
 
@@ -148,8 +146,8 @@ describe("FloatingBar", () => {
     await waitFor(() => {
       expect(ipc.saveSettings).toHaveBeenCalledWith(
         expect.objectContaining({
-          sourceLang: "En",
-          targetLang: "Vi",
+          sourceLang: "en",
+          targetLang: "vi",
         })
       );
     });
@@ -157,27 +155,27 @@ describe("FloatingBar", () => {
     expect(ipc.translatePreview).toHaveBeenCalledWith(
       expect.objectContaining({
         text: "Xin chào",
-        sourceLang: "En",
-        targetLang: "Vi",
+        sourceLang: "en",
+        targetLang: "vi",
       })
     );
 
-    // Switch source to Auto, then swap
-    fireEvent.change(screen.getByLabelText("Source language"), {
-      target: { value: "Auto" },
-    });
+    // Switch source to Auto Detect via LanguagePicker, then swap
+    fireEvent.click(screen.getByLabelText("Source language"));
+    fireEvent.click(screen.getByRole("button", { name: "Auto Detect" }));
+
     await waitFor(() => {
-      expect(
-        (screen.getByLabelText("Source language") as HTMLSelectElement).value
-      ).toBe("Auto");
+      expect(screen.getByLabelText("Source language")).toHaveTextContent(
+        "Auto Detect"
+      );
     });
 
     fireEvent.click(swapBtn);
     await waitFor(() => {
       expect(ipc.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          sourceLang: "Vi",
-          targetLang: "En",
+          sourceLang: "vi",
+          targetLang: "en",
         })
       );
     });
@@ -187,15 +185,14 @@ describe("FloatingBar", () => {
     render(<FloatingBar />);
     await waitFor(() => expect(ipc.getSettings).toHaveBeenCalled());
 
-    fireEvent.change(screen.getByLabelText("Source language"), {
-      target: { value: "En" },
-    });
+    fireEvent.click(screen.getByLabelText("Source language"));
+    fireEvent.click(screen.getByRole("option", { name: /English/i }));
 
     await waitFor(() => {
       expect(ipc.saveSettings).toHaveBeenCalledWith(
         expect.objectContaining({
-          sourceLang: "En",
-          targetLang: "Vi",
+          sourceLang: "en",
+          targetLang: "vi",
         })
       );
     });
@@ -260,8 +257,8 @@ describe("FloatingBar", () => {
     expect(ipc.commitTranslation).toHaveBeenCalledWith({
       sourceText: "Chào",
       translatedText: "Hi everyone!",
-      sourceLang: "Vi",
-      targetLang: "En",
+      sourceLang: "vi",
+      targetLang: "en",
       tone: "Neutral",
     });
 
@@ -286,15 +283,15 @@ describe("FloatingBar", () => {
     await waitFor(() => {
       expect(ipc.translatePreview).toHaveBeenCalledWith({
         text: "Báo cáo tuần",
-        sourceLang: "Vi",
-        targetLang: "En",
+        sourceLang: "vi",
+        targetLang: "en",
         tone: "Neutral",
       });
       expect(ipc.commitTranslation).toHaveBeenCalledWith({
         sourceText: "Báo cáo tuần",
         translatedText: "Hello team",
-        sourceLang: "Vi",
-        targetLang: "En",
+        sourceLang: "vi",
+        targetLang: "en",
         tone: "Neutral",
       });
     });
@@ -397,16 +394,16 @@ describe("FloatingBar", () => {
       sessionOpenedHandler?.({
         settings: {
           ...DEFAULT_SETTINGS,
-          targetLang: "Pt",
+          targetLang: "pt",
         },
         initialText: "",
       });
     });
 
     expect(sourceTextarea.value).toBe("");
-    expect(
-      (screen.getByLabelText("Target language") as HTMLSelectElement).value
-    ).toBe("Pt");
+    expect(screen.getByLabelText("Target language")).toHaveTextContent(
+      "Portuguese"
+    );
 
     act(() => {
       settingsChangedHandler?.({
@@ -494,14 +491,13 @@ describe("FloatingBar", () => {
     fireEvent.change(previewTextarea, { target: { value: "Old manual edit" } });
     expect(previewTextarea.value).toBe("Old manual edit");
 
-    // Change target language via picker while livePreviewEnabled === false
-    fireEvent.change(screen.getByLabelText("Target language"), {
-      target: { value: "Pt" },
-    });
+    // Change target language via LanguagePicker while livePreviewEnabled === false
+    fireEvent.click(screen.getByLabelText("Target language"));
+    fireEvent.click(screen.getByRole("option", { name: /Portuguese/i }));
 
     await waitFor(() => {
       expect(ipc.saveSettings).toHaveBeenCalledWith(
-        expect.objectContaining({ targetLang: "Pt" })
+        expect.objectContaining({ targetLang: "pt" })
       );
     });
     expect(previewTextarea.value).toBe("");
@@ -512,19 +508,19 @@ describe("FloatingBar", () => {
       settingsChangedHandler?.({
         ...DEFAULT_SETTINGS,
         livePreviewEnabled: false,
-        targetLang: "Tet",
+        targetLang: "tet",
         tone: "Formal",
       });
     });
     expect(previewTextarea.value).toBe("");
 
-    // Pressing Enter now translates fresh for Tet / Formal
+    // Pressing Enter now translates fresh for tet / Formal
     fireEvent.keyDown(sourceTextarea, { key: "Enter" });
     await waitFor(() => {
       expect(ipc.translatePreview).toHaveBeenCalledWith({
         text: "Chào",
-        sourceLang: "Vi",
-        targetLang: "Tet",
+        sourceLang: "vi",
+        targetLang: "tet",
         tone: "Formal",
       });
     });
@@ -653,10 +649,60 @@ describe("FloatingBar", () => {
     expect(ipc.translatePreview).toHaveBeenCalledTimes(1);
     expect(ipc.translatePreview).toHaveBeenCalledWith({
       text: "xin chào",
-      sourceLang: "Vi",
-      targetLang: "En",
+      sourceLang: "vi",
+      targetLang: "en",
       tone: "Neutral",
     });
+  });
+
+  it("Feature #1: searches and selects any of 105+ languages, updates recentLanguages, expands bar, and closes picker on Escape without cancelling session", async () => {
+    render(<FloatingBar />);
+    await waitFor(() => expect(ipc.getSettings).toHaveBeenCalled());
+
+    const sourceTextarea = screen.getByLabelText("Source text");
+    fireEvent.change(sourceTextarea, { target: { value: "Xin chào" } });
+
+    // Open target language picker -> expands window
+    fireEvent.click(screen.getByLabelText("Target language"));
+    expect(ipc.setFloatingBarExpanded).toHaveBeenCalledWith(true);
+
+    // Pressing Escape inside picker closes ONLY picker without calling cancelSession
+    const searchInput = screen.getByLabelText("Search languages");
+    fireEvent.keyDown(searchInput, { key: "Escape" });
+    expect(screen.queryByLabelText("Search languages")).not.toBeInTheDocument();
+    expect(ipc.setFloatingBarExpanded).toHaveBeenLastCalledWith(false);
+    expect(ipc.cancelSession).not.toHaveBeenCalled();
+
+    // Re-open, search for Japanese via Vietnamese keyword, and select it
+    fireEvent.click(screen.getByLabelText("Target language"));
+    const searchInput2 = screen.getByLabelText("Search languages");
+    fireEvent.change(searchInput2, { target: { value: "nhat ban" } });
+    fireEvent.click(screen.getByRole("option", { name: /Japanese/i }));
+
+    await waitFor(() => {
+      expect(ipc.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          targetLang: "ja",
+          recentLanguages: expect.arrayContaining(["ja"]),
+        })
+      );
+    });
+    expect(
+      (
+        vi.mocked(ipc.saveSettings).mock.calls.at(-1)?.[0]
+          .recentLanguages ?? []
+      )[0]
+    ).toBe("ja");
+    expect(ipc.setFloatingBarExpanded).toHaveBeenLastCalledWith(false);
+    expect(screen.getByLabelText("Target language")).toHaveTextContent(
+      "Japanese"
+    );
+    expect(ipc.translatePreview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "Xin chào",
+        targetLang: "ja",
+      })
+    );
   });
 
   it("displays formatted toggleModeHotkey on the ON/OFF header pill (macOS ⌘; and Windows Ctrl+;)", async () => {

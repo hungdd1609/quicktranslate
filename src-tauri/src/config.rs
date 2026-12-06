@@ -6,68 +6,16 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::AppError;
+use crate::language_catalog::{
+    default_recent_languages, normalize_recent_languages, normalize_source_lang,
+    normalize_target_lang, AUTO_CODE,
+};
 
 pub const MAX_HISTORY_ITEMS: usize = 20;
 pub const DEFAULT_MAX_INPUT_CHARS: usize = 5000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum SourceLanguage {
-    Auto,
-    Vi,
-    En,
-    Pt,
-    Tet,
-}
-
-impl SourceLanguage {
-    pub fn as_target(self) -> Option<TargetLanguage> {
-        match self {
-            Self::Auto => None,
-            Self::Vi => Some(TargetLanguage::Vi),
-            Self::En => Some(TargetLanguage::En),
-            Self::Pt => Some(TargetLanguage::Pt),
-            Self::Tet => Some(TargetLanguage::Tet),
-        }
-    }
-
-    pub fn display_label(self) -> &'static str {
-        match self {
-            Self::Auto => "Auto Detect",
-            Self::Vi => "Tiếng Việt (VI)",
-            Self::En => "English (EN)",
-            Self::Pt => "Português (PT)",
-            Self::Tet => "Tetun (TET)",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum TargetLanguage {
-    En,
-    Vi,
-    Pt,
-    Tet,
-}
-
-impl TargetLanguage {
-    pub fn as_source(self) -> SourceLanguage {
-        match self {
-            Self::En => SourceLanguage::En,
-            Self::Vi => SourceLanguage::Vi,
-            Self::Pt => SourceLanguage::Pt,
-            Self::Tet => SourceLanguage::Tet,
-        }
-    }
-
-    pub fn display_label(self) -> &'static str {
-        match self {
-            Self::En => "English (EN)",
-            Self::Vi => "Tiếng Việt (VI)",
-            Self::Pt => "Português (PT)",
-            Self::Tet => "Tetun (TET)",
-        }
-    }
-}
+pub type SourceLanguage = String;
+pub type TargetLanguage = String;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Tone {
@@ -159,6 +107,8 @@ pub struct AppSettings {
     pub auto_intercept_enabled: bool,
     pub source_lang: SourceLanguage,
     pub target_lang: TargetLanguage,
+    #[serde(default = "default_recent_languages")]
+    pub recent_languages: Vec<String>,
     pub tone: Tone,
     pub live_preview_enabled: bool,
     pub live_preview_debounce_ms: u64,
@@ -174,12 +124,13 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            schema_version: 2,
+            schema_version: 3,
             hotkey: "CommandOrControl+Alt+T".to_string(),
             toggle_mode_hotkey: default_toggle_mode_hotkey(),
             auto_intercept_enabled: true,
-            source_lang: SourceLanguage::Vi,
-            target_lang: TargetLanguage::En,
+            source_lang: "vi".to_string(),
+            target_lang: "en".to_string(),
+            recent_languages: default_recent_languages(),
             tone: Tone::Neutral,
             live_preview_enabled: true,
             live_preview_debounce_ms: 350,
@@ -204,8 +155,8 @@ pub struct SessionOpenedPayload {
 impl AppSettings {
     /// Normalizes numeric bounds and whitespace without altering user intent.
     pub fn normalized(mut self) -> Self {
-        if self.schema_version < 2 {
-            self.schema_version = 2;
+        if self.schema_version < 3 {
+            self.schema_version = 3;
         }
         if self.hotkey.trim().is_empty() {
             self.hotkey = AppSettings::default().hotkey;
@@ -217,6 +168,20 @@ impl AppSettings {
         } else {
             self.toggle_mode_hotkey = self.toggle_mode_hotkey.trim().to_string();
         }
+        self.source_lang = normalize_source_lang(&self.source_lang);
+        self.target_lang = normalize_target_lang(&self.target_lang);
+        if self.source_lang != AUTO_CODE && self.source_lang == self.target_lang {
+            self.target_lang = if self.source_lang == "en" {
+                "vi".to_string()
+            } else {
+                "en".to_string()
+            };
+        }
+        self.recent_languages = normalize_recent_languages(
+            &self.recent_languages,
+            &self.source_lang,
+            &self.target_lang,
+        );
         if self.live_preview_debounce_ms < 100 {
             self.live_preview_debounce_ms = 100;
         }
@@ -383,6 +348,10 @@ impl HistoryStore {
         }
         let mut items: Vec<HistoryItem> = serde_json::from_str(&raw)
             .map_err(|e| AppError::ConfigError(format!("History file is malformed JSON: {e}")))?;
+        for item in &mut items {
+            item.source_lang = normalize_source_lang(&item.source_lang);
+            item.target_lang = normalize_target_lang(&item.target_lang);
+        }
         items.truncate(MAX_HISTORY_ITEMS);
         Ok(items)
     }
@@ -393,11 +362,14 @@ impl HistoryStore {
     pub fn record_if_enabled(
         &self,
         history_enabled: bool,
-        item: HistoryItem,
+        mut item: HistoryItem,
     ) -> Result<bool, AppError> {
         if !history_enabled {
             return Ok(false);
         }
+
+        item.source_lang = normalize_source_lang(&item.source_lang);
+        item.target_lang = normalize_target_lang(&item.target_lang);
 
         let mut items = self.load()?;
         items.insert(0, item);
@@ -481,12 +453,13 @@ mod tests {
         let loaded = repo.load().expect("load default settings");
 
         assert_eq!(loaded, AppSettings::default());
-        assert_eq!(loaded.schema_version, 2);
+        assert_eq!(loaded.schema_version, 3);
         assert!(loaded.auto_intercept_enabled);
         assert_eq!(loaded.active_provider, ProviderKind::GoogleFree);
         assert!(!loaded.history_enabled);
-        assert_eq!(loaded.source_lang, SourceLanguage::Vi);
-        assert_eq!(loaded.target_lang, TargetLanguage::En);
+        assert_eq!(loaded.source_lang, "vi");
+        assert_eq!(loaded.target_lang, "en");
+        assert_eq!(loaded.recent_languages, default_recent_languages());
         assert_eq!(loaded.tone, Tone::Neutral);
         assert!(loaded.live_preview_enabled);
         assert_eq!(loaded.live_preview_debounce_ms, 350);
@@ -506,8 +479,16 @@ mod tests {
             hotkey: "CommandOrControl+Shift+Space".to_string(),
             toggle_mode_hotkey: "CommandOrControl+'".to_string(),
             auto_intercept_enabled: false,
-            source_lang: SourceLanguage::Auto,
-            target_lang: TargetLanguage::Tet,
+            source_lang: "auto".to_string(),
+            target_lang: "tet".to_string(),
+            recent_languages: vec![
+                "tet".to_string(),
+                "ja".to_string(),
+                "vi".to_string(),
+                "en".to_string(),
+                "pt".to_string(),
+                "zh-CN".to_string(),
+            ],
             tone: Tone::Formal,
             live_preview_enabled: false,
             live_preview_debounce_ms: 750,
@@ -523,7 +504,7 @@ mod tests {
             floating_bar_position: Some(WindowPosition { x: 120, y: 420 }),
             history_enabled: true,
             auto_start_enabled: true,
-            schema_version: 2,
+            schema_version: 3,
         };
 
         let saved = repo.save(&updated).expect("save settings");
@@ -533,6 +514,7 @@ mod tests {
         assert!(raw.contains("\"autoInterceptEnabled\""));
         assert!(raw.contains("\"sourceLang\""));
         assert!(raw.contains("\"targetLang\""));
+        assert!(raw.contains("\"recentLanguages\""));
         assert!(raw.contains("\"openaiCompat\""));
         assert!(raw.contains("\"floatingBarPosition\""));
         assert!(raw.contains("\"historyEnabled\""));
@@ -541,12 +523,70 @@ mod tests {
         assert_eq!(reloaded, updated);
     }
 
+    #[test]
+    fn legacy_settings_and_history_json_migrate_cleanly() {
+        let dir = tempdir().expect("tempdir");
+        let settings_path = dir.path().join("settings.json");
+        let history_path = dir.path().join("history.json");
+
+        fs::write(
+            &settings_path,
+            r#"{
+              "schemaVersion": 1,
+              "hotkey": "CommandOrControl+Alt+T",
+              "sourceLang": "Vi",
+              "targetLang": "Tet",
+              "tone": "Neutral",
+              "livePreviewEnabled": true,
+              "livePreviewDebounceMs": 500,
+              "maxInputChars": 5000,
+              "activeProvider": "Gemini",
+              "gemini": { "model": "gemini-2.5-flash" },
+              "openaiCompat": { "baseUrl": "https://api.openai.com/v1", "model": "gpt-4o-mini" },
+              "floatingBarPosition": null,
+              "historyEnabled": false,
+              "autoStartEnabled": false
+            }"#,
+        )
+        .expect("write legacy settings");
+
+        let repo = SettingsRepository::new(settings_path);
+        let migrated = repo.load().expect("load legacy settings");
+        assert_eq!(migrated.schema_version, 3);
+        assert_eq!(migrated.source_lang, "vi");
+        assert_eq!(migrated.target_lang, "tet");
+        assert!(migrated.auto_intercept_enabled);
+        assert_eq!(migrated.recent_languages, default_recent_languages());
+
+        fs::write(
+            &history_path,
+            r#"[
+              {
+                "id": "legacy-1",
+                "timestampMs": 1700000000000,
+                "sourceLang": "Auto",
+                "targetLang": "Tet",
+                "tone": "Formal",
+                "sourceText": "Xin chào",
+                "translatedText": "Bondia"
+              }
+            ]"#,
+        )
+        .expect("write legacy history");
+
+        let store = HistoryStore::new(history_path);
+        let items = store.load().expect("load legacy history");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].source_lang, "auto");
+        assert_eq!(items[0].target_lang, "tet");
+    }
+
     fn make_history_item(idx: usize) -> HistoryItem {
         HistoryItem {
             id: format!("id-{idx}"),
             timestamp_ms: 1_700_000_000_000 + idx as u64,
-            source_lang: SourceLanguage::Vi,
-            target_lang: TargetLanguage::En,
+            source_lang: "vi".to_string(),
+            target_lang: "en".to_string(),
             tone: Tone::Neutral,
             source_text: format!("source-{idx}"),
             translated_text: format!("translated-{idx}"),

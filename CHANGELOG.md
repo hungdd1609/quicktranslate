@@ -2,6 +2,12 @@
 
 All notable changes to **QuickTranslate** are documented in this file.
 
+## [0.3.0] - 2026-12-07
+
+### Added
+- **Google Translate-Style Language Selector (`105+` Languages):** Replaced the 4-item dropdown with a searchable multi-column language picker supporting 105+ languages (English name, native script like `日本語` / `한국어` / `中文`, ISO code, and Vietnamese search keywords like `nhat ban`, `han quoc`, `trung quoc`, `phap`).
+- **Recent Languages Chips & Dynamic Menu Bar Sync:** Tracks up to 8 recently used languages (`recentLanguages`), surfaces 1-click quick chips at the top of the picker, expands/clamps the Floating Bar smoothly within screen bounds while picking, and updates the 6-slot Input/Output submenus in the macOS Menu Bar / Windows System Tray dynamically.
+
 ## [0.2.1] - 2026-12-05
 
 ### Added

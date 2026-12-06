@@ -3,6 +3,7 @@ pub mod commands;
 pub mod config;
 pub mod error;
 pub mod input_watcher;
+pub mod language_catalog;
 pub mod orchestrator;
 pub mod os_focus;
 pub mod secrets;
@@ -148,6 +149,7 @@ pub fn run() {
             commands::check_os_permissions,
             commands::open_accessibility_settings,
             commands::open_settings_window,
+            commands::set_floating_bar_expanded,
         ])
         .run(tauri::generate_context!())
         .expect("error while running QuickTranslate");

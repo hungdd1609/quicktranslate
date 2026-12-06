@@ -1,5 +1,16 @@
-export type SourceLanguage = "Auto" | "Vi" | "En" | "Pt" | "Tet";
-export type TargetLanguage = "En" | "Vi" | "Pt" | "Tet";
+import { DEFAULT_RECENT_LANGUAGES } from "./languages";
+
+/**
+ * Source language code: "auto" or any Google Translate / BCP-47 code
+ * ("vi", "en", "pt", "tet", "zh-CN", "ja", "ko", "fr", ...).
+ */
+export type SourceLanguage = string;
+
+/**
+ * Target language code: any Google Translate / BCP-47 code except "auto".
+ */
+export type TargetLanguage = string;
+
 export type Tone = "Neutral" | "Formal" | "Casual";
 export type ProviderKind = "GoogleFree" | "Gemini" | "OpenAiCompat";
 
@@ -24,6 +35,7 @@ export interface AppSettings {
   autoInterceptEnabled: boolean;
   sourceLang: SourceLanguage;
   targetLang: TargetLanguage;
+  recentLanguages: string[];
   tone: Tone;
   livePreviewEnabled: boolean;
   livePreviewDebounceMs: number;
@@ -102,21 +114,6 @@ export const PROVIDER_LABELS: Record<ProviderKind, string> = {
   OpenAiCompat: "OpenAI-Compatible / Local LLM",
 };
 
-export const SOURCE_LANGUAGE_LABELS: Record<SourceLanguage, string> = {
-  Auto: "Auto Detect",
-  Vi: "Tiếng Việt (VI)",
-  En: "English (EN)",
-  Pt: "Português (PT)",
-  Tet: "Tetun (TET)",
-};
-
-export const TARGET_LANGUAGE_LABELS: Record<TargetLanguage, string> = {
-  En: "English (EN)",
-  Vi: "Tiếng Việt (VI)",
-  Pt: "Português (PT)",
-  Tet: "Tetun (TET)",
-};
-
 export const TONE_LABELS: Record<Tone, string> = {
   Neutral: "Neutral",
   Formal: "Formal",
@@ -124,12 +121,13 @@ export const TONE_LABELS: Record<Tone, string> = {
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  schemaVersion: 2,
+  schemaVersion: 3,
   hotkey: "CommandOrControl+Alt+T",
   toggleModeHotkey: "CommandOrControl+;",
   autoInterceptEnabled: true,
-  sourceLang: "Vi",
-  targetLang: "En",
+  sourceLang: "vi",
+  targetLang: "en",
+  recentLanguages: [...DEFAULT_RECENT_LANGUAGES],
   tone: "Neutral",
   livePreviewEnabled: true,
   livePreviewDebounceMs: 350,

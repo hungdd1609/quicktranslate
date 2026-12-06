@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition};
 use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tokio_util::sync::CancellationToken;
@@ -13,11 +13,15 @@ use crate::clipboard_guard::{
 };
 use crate::config::{
     AppSettings, CommitOutcome, CommitRequest, HistoryItem, HistoryStore, KeyStatus,
-    ProviderKind, SessionOpenedPayload, SettingsRepository, SourceLanguage, TargetLanguage, Tone,
-    TranslatePreviewRequest, TranslateResult, WindowPosition,
+    ProviderKind, SessionOpenedPayload, SettingsRepository, Tone, TranslatePreviewRequest,
+    TranslateResult, WindowPosition,
 };
 use crate::error::AppError;
 use crate::input_watcher::InputWatcherState;
+use crate::language_catalog::{
+    normalize_source_lang, normalize_target_lang, push_recent_language, AUTO_CODE,
+    MAX_RECENT_LANGUAGES,
+};
 use crate::os_focus::{self, TargetWindowHandle};
 use crate::secrets::SecretManager;
 use crate::telemetry::SecretText;
@@ -40,6 +44,7 @@ pub struct AppState {
     pub target_window: Mutex<Option<TargetWindowHandle>>,
     pub active_hotkey: Mutex<Option<String>>,
     pub active_toggle_hotkey: Mutex<Option<String>>,
+    pub pre_expand_position: Mutex<Option<WindowPosition>>,
     pub tray_handles: Mutex<Option<TrayMenuHandles>>,
     pub input_watcher: Arc<InputWatcherState>,
     pub http_client: reqwest::Client,
@@ -68,6 +73,7 @@ impl AppState {
             target_window: Mutex::new(None),
             active_hotkey: Mutex::new(None),
             active_toggle_hotkey: Mutex::new(None),
+            pre_expand_position: Mutex::new(None),
             tray_handles: Mutex::new(None),
             input_watcher,
             http_client,
@@ -447,6 +453,52 @@ pub fn open_settings_window(app: &AppHandle, tab: Option<String>) -> Result<(), 
     Ok(())
 }
 
+pub fn set_floating_bar_expanded(app: &AppHandle, expanded: bool) -> Result<(), AppError> {
+    let state = app.state::<AppState>();
+    let Some(window) = app.get_webview_window("floating-bar") else {
+        return Ok(());
+    };
+
+    if expanded {
+        if let Ok(cur_pos) = window.outer_position() {
+            let monitor = window
+                .current_monitor()
+                .ok()
+                .flatten()
+                .or_else(|| app.primary_monitor().ok().flatten());
+
+            let _ = window.set_size(LogicalSize::new(620.0, 440.0));
+
+            if let Some(m) = monitor {
+                let scale = m.scale_factor();
+                let expanded_phys_h = (440.0 * scale) as i32;
+                let max_y = (m.position().y + m.size().height as i32 - expanded_phys_h - (28.0 * scale) as i32)
+                    .max(m.position().y + 24);
+                if cur_pos.y > max_y {
+                    if let Ok(mut guard) = state.pre_expand_position.lock() {
+                        *guard = Some(WindowPosition {
+                            x: cur_pos.x,
+                            y: cur_pos.y,
+                        });
+                    }
+                    let _ = window.set_position(PhysicalPosition::new(cur_pos.x, max_y));
+                }
+            }
+        } else {
+            let _ = window.set_size(LogicalSize::new(620.0, 440.0));
+        }
+    } else {
+        let _ = window.set_size(LogicalSize::new(620.0, 230.0));
+        if let Ok(mut guard) = state.pre_expand_position.lock() {
+            if let Some(prev) = guard.take() {
+                let _ = window.set_position(PhysicalPosition::new(prev.x, prev.y));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 pub fn save_settings(app: &AppHandle, new_settings: AppSettings) -> Result<AppSettings, AppError> {
     let state = app.state::<AppState>();
     let previous = state.current_settings()?;
@@ -527,27 +579,43 @@ where
     Ok(())
 }
 
-pub fn apply_tray_source_lang(settings: &mut AppSettings, new_source: SourceLanguage) {
-    let old_source = settings.source_lang;
-    settings.source_lang = new_source;
-    if let Some(same_target) = new_source.as_target() {
-        if same_target == settings.target_lang {
-            settings.target_lang = old_source.as_target().unwrap_or(match same_target {
-                TargetLanguage::En => TargetLanguage::Vi,
-                _ => TargetLanguage::En,
-            });
+pub fn apply_tray_source_lang(settings: &mut AppSettings, new_source: &str) {
+    let old_source = settings.source_lang.clone();
+    let normalized_source = normalize_source_lang(new_source);
+    settings.source_lang = normalized_source.clone();
+
+    if normalized_source != AUTO_CODE {
+        if normalized_source == settings.target_lang {
+            settings.target_lang = if old_source != AUTO_CODE && old_source != normalized_source {
+                old_source
+            } else if normalized_source == "en" {
+                "vi".to_string()
+            } else {
+                "en".to_string()
+            };
         }
+        settings.recent_languages = push_recent_language(
+            &settings.recent_languages,
+            &normalized_source,
+            MAX_RECENT_LANGUAGES,
+        );
     }
 }
 
-pub fn apply_tray_target_lang(settings: &mut AppSettings, new_target: TargetLanguage) {
-    let old_target = settings.target_lang;
-    settings.target_lang = new_target;
-    if settings.source_lang != SourceLanguage::Auto
-        && settings.source_lang.as_target() == Some(new_target)
-    {
-        settings.source_lang = old_target.as_source();
+pub fn apply_tray_target_lang(settings: &mut AppSettings, new_target: &str) {
+    let old_target = settings.target_lang.clone();
+    let normalized_target = normalize_target_lang(new_target);
+    settings.target_lang = normalized_target.clone();
+
+    if settings.source_lang != AUTO_CODE && settings.source_lang == normalized_target {
+        settings.source_lang = old_target;
     }
+
+    settings.recent_languages = push_recent_language(
+        &settings.recent_languages,
+        &normalized_target,
+        MAX_RECENT_LANGUAGES,
+    );
 }
 
 pub fn apply_tray_tone(settings: &mut AppSettings, new_tone: Tone) {
@@ -608,8 +676,8 @@ pub async fn translate_preview(
     let translate_req = TranslateRequest {
         request_id: Uuid::new_v4(),
         text: SecretText::new(req.text),
-        source_lang: req.source_lang,
-        target_lang: req.target_lang,
+        source_lang: normalize_source_lang(&req.source_lang),
+        target_lang: normalize_target_lang(&req.target_lang),
         tone: req.tone,
         max_input_chars: settings.max_input_chars,
     };
@@ -768,8 +836,8 @@ fn record_commit_history(store: &HistoryStore, history_enabled: bool, req: &Comm
     let item = HistoryItem {
         id: Uuid::new_v4().to_string(),
         timestamp_ms,
-        source_lang: req.source_lang,
-        target_lang: req.target_lang,
+        source_lang: req.source_lang.clone(),
+        target_lang: req.target_lang.clone(),
         tone: req.tone,
         source_text: req.source_text.clone(),
         translated_text: req.translated_text.clone(),
@@ -786,18 +854,26 @@ mod tests {
 
     #[test]
     fn tray_source_swap_prevents_identical_explicit_pair() {
-        let mut settings = AppSettings::default(); // Vi -> En
-        apply_tray_source_lang(&mut settings, SourceLanguage::En);
-        assert_eq!(settings.source_lang, SourceLanguage::En);
-        assert_eq!(settings.target_lang, TargetLanguage::Vi);
+        let mut settings = AppSettings::default(); // vi -> en
+        apply_tray_source_lang(&mut settings, "en");
+        assert_eq!(settings.source_lang, "en");
+        assert_eq!(settings.target_lang, "vi");
+
+        apply_tray_source_lang(&mut settings, "ja");
+        assert_eq!(settings.source_lang, "ja");
+        assert_eq!(settings.recent_languages[0], "ja");
     }
 
     #[test]
     fn tray_target_swap_prevents_identical_explicit_pair() {
-        let mut settings = AppSettings::default(); // Vi -> En
-        apply_tray_target_lang(&mut settings, SourceLanguage::Vi.as_target().unwrap());
-        assert_eq!(settings.source_lang, SourceLanguage::En);
-        assert_eq!(settings.target_lang, TargetLanguage::Vi);
+        let mut settings = AppSettings::default(); // vi -> en
+        apply_tray_target_lang(&mut settings, "vi");
+        assert_eq!(settings.source_lang, "en");
+        assert_eq!(settings.target_lang, "vi");
+
+        apply_tray_target_lang(&mut settings, "zh-CN");
+        assert_eq!(settings.target_lang, "zh-CN");
+        assert_eq!(settings.recent_languages[0], "zh-CN");
     }
 
     #[test]

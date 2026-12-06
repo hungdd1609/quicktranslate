@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { LogicalSize } from "@tauri-apps/api/dpi";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
@@ -57,7 +58,10 @@ export function getWindowLabel(): AppWindowLabel {
 }
 
 // Browser/dev fallback state when running outside Tauri runtime (e.g., `npm run dev` in Chrome)
-let mockSettings: AppSettings = { ...DEFAULT_SETTINGS };
+let mockSettings: AppSettings = {
+  ...DEFAULT_SETTINGS,
+  recentLanguages: [...DEFAULT_SETTINGS.recentLanguages],
+};
 const mockKeys: Record<ProviderKind, boolean> = {
   GoogleFree: true,
   Gemini: false,
@@ -67,7 +71,12 @@ let mockHistory: HistoryItem[] = [];
 
 export async function getSettings(): Promise<AppSettings> {
   if (!isTauriRuntime()) {
-    return { ...mockSettings };
+    return {
+      ...mockSettings,
+      recentLanguages: [
+        ...(mockSettings.recentLanguages ?? DEFAULT_SETTINGS.recentLanguages),
+      ],
+    };
   }
   return invoke<AppSettings>("get_settings");
 }
@@ -76,12 +85,35 @@ export async function saveSettings(settings: AppSettings): Promise<AppSettings> 
   if (!isTauriRuntime()) {
     mockSettings = {
       ...settings,
+      recentLanguages: [
+        ...(settings.recentLanguages ?? DEFAULT_SETTINGS.recentLanguages),
+      ],
       gemini: { ...settings.gemini },
       openaiCompat: { ...settings.openaiCompat },
     };
-    return { ...mockSettings };
+    return {
+      ...mockSettings,
+      recentLanguages: [...mockSettings.recentLanguages],
+    };
   }
   return invoke<AppSettings>("save_settings", { settings });
+}
+
+export async function setFloatingBarExpanded(expanded: boolean): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  try {
+    await invoke<void>("set_floating_bar_expanded", { expanded });
+  } catch {
+    try {
+      await getCurrentWindow().setSize(
+        new LogicalSize(620, expanded ? 440 : 230)
+      );
+    } catch {
+      // Gracefully ignore resize errors in restricted window environments
+    }
+  }
 }
 
 export async function setAutoIntercept(enabled: boolean): Promise<AppSettings> {
