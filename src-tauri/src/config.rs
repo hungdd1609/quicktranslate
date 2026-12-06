@@ -39,6 +39,7 @@ pub enum ProviderKind {
     GoogleFree,
     Gemini,
     OpenAiCompat,
+    Offline,
 }
 
 impl ProviderKind {
@@ -47,6 +48,7 @@ impl ProviderKind {
             Self::GoogleFree => "Google Translate (Free)",
             Self::Gemini => "Gemini",
             Self::OpenAiCompat => "OpenAI-Compatible",
+            Self::Offline => "Offline Neural Model (100% Local)",
         }
     }
 }
@@ -105,6 +107,8 @@ pub struct AppSettings {
     pub toggle_mode_hotkey: String,
     #[serde(default = "default_true")]
     pub auto_intercept_enabled: bool,
+    #[serde(default = "default_true")]
+    pub offline_fallback_enabled: bool,
     pub source_lang: SourceLanguage,
     pub target_lang: TargetLanguage,
     #[serde(default = "default_recent_languages")]
@@ -124,10 +128,11 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            schema_version: 3,
+            schema_version: 4,
             hotkey: "CommandOrControl+Alt+T".to_string(),
             toggle_mode_hotkey: default_toggle_mode_hotkey(),
             auto_intercept_enabled: true,
+            offline_fallback_enabled: true,
             source_lang: "vi".to_string(),
             target_lang: "en".to_string(),
             recent_languages: default_recent_languages(),
@@ -155,8 +160,8 @@ pub struct SessionOpenedPayload {
 impl AppSettings {
     /// Normalizes numeric bounds and whitespace without altering user intent.
     pub fn normalized(mut self) -> Self {
-        if self.schema_version < 3 {
-            self.schema_version = 3;
+        if self.schema_version < 4 {
+            self.schema_version = 4;
         }
         if self.hotkey.trim().is_empty() {
             self.hotkey = AppSettings::default().hotkey;
@@ -453,8 +458,9 @@ mod tests {
         let loaded = repo.load().expect("load default settings");
 
         assert_eq!(loaded, AppSettings::default());
-        assert_eq!(loaded.schema_version, 3);
+        assert_eq!(loaded.schema_version, 4);
         assert!(loaded.auto_intercept_enabled);
+        assert!(loaded.offline_fallback_enabled);
         assert_eq!(loaded.active_provider, ProviderKind::GoogleFree);
         assert!(!loaded.history_enabled);
         assert_eq!(loaded.source_lang, "vi");
@@ -479,6 +485,7 @@ mod tests {
             hotkey: "CommandOrControl+Shift+Space".to_string(),
             toggle_mode_hotkey: "CommandOrControl+'".to_string(),
             auto_intercept_enabled: false,
+            offline_fallback_enabled: false,
             source_lang: "auto".to_string(),
             target_lang: "tet".to_string(),
             recent_languages: vec![
@@ -504,7 +511,7 @@ mod tests {
             floating_bar_position: Some(WindowPosition { x: 120, y: 420 }),
             history_enabled: true,
             auto_start_enabled: true,
-            schema_version: 3,
+            schema_version: 4,
         };
 
         let saved = repo.save(&updated).expect("save settings");
@@ -512,6 +519,7 @@ mod tests {
 
         let raw = fs::read_to_string(&path).expect("read json");
         assert!(raw.contains("\"autoInterceptEnabled\""));
+        assert!(raw.contains("\"offlineFallbackEnabled\""));
         assert!(raw.contains("\"sourceLang\""));
         assert!(raw.contains("\"targetLang\""));
         assert!(raw.contains("\"recentLanguages\""));
@@ -552,10 +560,11 @@ mod tests {
 
         let repo = SettingsRepository::new(settings_path);
         let migrated = repo.load().expect("load legacy settings");
-        assert_eq!(migrated.schema_version, 3);
+        assert_eq!(migrated.schema_version, 4);
         assert_eq!(migrated.source_lang, "vi");
         assert_eq!(migrated.target_lang, "tet");
         assert!(migrated.auto_intercept_enabled);
+        assert!(migrated.offline_fallback_enabled);
         assert_eq!(migrated.recent_languages, default_recent_languages());
 
         fs::write(

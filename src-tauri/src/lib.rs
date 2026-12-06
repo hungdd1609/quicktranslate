@@ -4,6 +4,7 @@ pub mod config;
 pub mod error;
 pub mod input_watcher;
 pub mod language_catalog;
+pub mod offline;
 pub mod orchestrator;
 pub mod os_focus;
 pub mod secrets;
@@ -20,11 +21,49 @@ use crate::config::{HistoryStore, SettingsRepository};
 use crate::orchestrator::AppState;
 use crate::secrets::SecretManager;
 
+fn qtmodel_asset_path(uri: &tauri::http::Uri) -> String {
+    let path = uri.path();
+    if let Some(host) = uri.host() {
+        if !host.is_empty() && host != "localhost" && host != "qtmodel.localhost" {
+            return format!("/{host}{path}");
+        }
+    }
+    path.to_string()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     telemetry::init_telemetry();
 
     tauri::Builder::default()
+        .register_uri_scheme_protocol("qtmodel", |ctx, request| {
+            if request.method() == tauri::http::Method::OPTIONS {
+                return tauri::http::Response::builder()
+                    .status(tauri::http::StatusCode::NO_CONTENT)
+                    .header("Access-Control-Allow-Origin", "*")
+                    .header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+                    .header("Access-Control-Allow-Headers", "*")
+                    .body(Vec::new())
+                    .unwrap_or_default();
+            }
+
+            let state = ctx.app_handle().state::<AppState>();
+            let rel_path = qtmodel_asset_path(request.uri());
+            match state.offline_manager.resolve_model_asset(&rel_path) {
+                Some((bytes, content_type)) => tauri::http::Response::builder()
+                    .status(tauri::http::StatusCode::OK)
+                    .header("Content-Type", content_type)
+                    .header("Access-Control-Allow-Origin", "*")
+                    .header("Cache-Control", "public, max-age=3600")
+                    .body(bytes)
+                    .unwrap_or_default(),
+                None => tauri::http::Response::builder()
+                    .status(tauri::http::StatusCode::NOT_FOUND)
+                    .header("Access-Control-Allow-Origin", "*")
+                    .body(Vec::new())
+                    .unwrap_or_default(),
+            }
+        })
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             // Focus Settings window if user tries launching a second instance.
             let _ = orchestrator::open_settings_window(app, None);
@@ -41,12 +80,15 @@ pub fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             let config_dir = app.path().app_config_dir()?;
+            let data_dir = app.path().app_data_dir()?;
             let settings_repo = SettingsRepository::new(config_dir.join("settings.json"));
             let history_store = HistoryStore::new(config_dir.join("history.json"));
+            let models_dir = data_dir.join("offline_models");
             let secret_manager = Arc::new(SecretManager::os_default());
 
-            let state = AppState::initialize(settings_repo, history_store, secret_manager)
-                .map_err(|e| std::io::Error::other(e.user_message()))?;
+            let state =
+                AppState::initialize(settings_repo, history_store, models_dir, secret_manager)
+                    .map_err(|e| std::io::Error::other(e.user_message()))?;
             let initial_settings = state
                 .current_settings()
                 .map_err(|e| std::io::Error::other(e.user_message()))?;
@@ -150,6 +192,10 @@ pub fn run() {
             commands::open_accessibility_settings,
             commands::open_settings_window,
             commands::set_floating_bar_expanded,
+            commands::list_offline_packs,
+            commands::download_offline_pack,
+            commands::cancel_offline_download,
+            commands::delete_offline_pack,
         ])
         .run(tauri::generate_context!())
         .expect("error while running QuickTranslate");

@@ -157,6 +157,7 @@ impl SecretManager {
     pub fn key_name(provider: ProviderKind) -> &'static str {
         match provider {
             ProviderKind::GoogleFree => "google_free_builtin",
+            ProviderKind::Offline => "offline_builtin",
             ProviderKind::Gemini => "gemini_api_key",
             ProviderKind::OpenAiCompat => "openai_compat_api_key",
         }
@@ -164,7 +165,7 @@ impl SecretManager {
 
     pub fn env_var_name(provider: ProviderKind) -> &'static str {
         match provider {
-            ProviderKind::GoogleFree => "",
+            ProviderKind::GoogleFree | ProviderKind::Offline => "",
             ProviderKind::Gemini => ENV_GEMINI_API_KEY,
             ProviderKind::OpenAiCompat => ENV_OPENAI_API_KEY,
         }
@@ -175,7 +176,7 @@ impl SecretManager {
     /// Keychain takes precedence over the environment variable fallback.
     /// Never expose this return value over IPC or in logs.
     pub fn resolve_key(&self, provider: ProviderKind) -> Result<Option<String>, AppError> {
-        if provider == ProviderKind::GoogleFree {
+        if matches!(provider, ProviderKind::GoogleFree | ProviderKind::Offline) {
             return Ok(None);
         }
         if let Some(keychain_val) = self.store.get_secret(Self::key_name(provider))? {
@@ -194,7 +195,7 @@ impl SecretManager {
 
     /// Returns masked key availability metadata safe to return over IPC.
     pub fn get_key_status(&self, provider: ProviderKind) -> Result<KeyStatus, AppError> {
-        if provider == ProviderKind::GoogleFree {
+        if matches!(provider, ProviderKind::GoogleFree | ProviderKind::Offline) {
             return Ok(KeyStatus {
                 provider,
                 has_key: true,
@@ -234,7 +235,7 @@ impl SecretManager {
 
     /// Writes (or clears if empty) an API key in the OS keychain and returns masked status.
     pub fn set_key(&self, provider: ProviderKind, api_key: &str) -> Result<KeyStatus, AppError> {
-        if provider == ProviderKind::GoogleFree {
+        if matches!(provider, ProviderKind::GoogleFree | ProviderKind::Offline) {
             return self.get_key_status(provider);
         }
         let trimmed = api_key.trim();
@@ -248,7 +249,7 @@ impl SecretManager {
 
     /// Deletes an API key from the OS keychain and returns updated masked status.
     pub fn delete_key(&self, provider: ProviderKind) -> Result<KeyStatus, AppError> {
-        if provider == ProviderKind::GoogleFree {
+        if matches!(provider, ProviderKind::GoogleFree | ProviderKind::Offline) {
             return self.get_key_status(provider);
         }
         self.store.delete_secret(Self::key_name(provider))?;
@@ -389,6 +390,20 @@ mod tests {
         );
         assert_eq!(
             mgr.resolve_key(ProviderKind::GoogleFree).expect("resolve"),
+            None
+        );
+
+        let offline_status = mgr.get_key_status(ProviderKind::Offline).expect("offline status");
+        assert_eq!(
+            offline_status,
+            KeyStatus {
+                provider: ProviderKind::Offline,
+                has_key: true,
+                source: KeySource::Builtin,
+            }
+        );
+        assert_eq!(
+            mgr.resolve_key(ProviderKind::Offline).expect("resolve offline"),
             None
         );
     }

@@ -3,6 +3,11 @@ import { LogicalSize } from "@tauri-apps/api/dpi";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  OFFLINE_LANGUAGE_PACKS,
+  type OfflineDownloadProgress,
+  type OfflinePackStatus,
+} from "./offlineCatalog";
+import {
   DEFAULT_SETTINGS,
   type AppSettings,
   type CommitOutcome,
@@ -19,7 +24,12 @@ import {
 } from "./types";
 
 export type AppWindowLabel = "floating-bar" | "settings";
-export type SettingsTab = "provider" | "shortcuts" | "history" | "permissions";
+export type SettingsTab =
+  | "provider"
+  | "shortcuts"
+  | "offline"
+  | "history"
+  | "permissions";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -66,8 +76,10 @@ const mockKeys: Record<ProviderKind, boolean> = {
   GoogleFree: true,
   Gemini: false,
   OpenAiCompat: false,
+  Offline: true,
 };
 let mockHistory: HistoryItem[] = [];
+const mockOfflineDownloaded = new Set<string>();
 
 export async function getSettings(): Promise<AppSettings> {
   if (!isTauriRuntime()) {
@@ -126,9 +138,9 @@ export async function setAutoIntercept(enabled: boolean): Promise<AppSettings> {
 
 export async function getKeyStatus(provider: ProviderKind): Promise<KeyStatus> {
   if (!isTauriRuntime()) {
-    if (provider === "GoogleFree") {
+    if (provider === "GoogleFree" || provider === "Offline") {
       return {
-        provider: "GoogleFree",
+        provider,
         hasKey: true,
         source: "builtin",
       };
@@ -183,9 +195,11 @@ export async function testProviderConnection(
     const model =
       provider === "GoogleFree"
         ? "google-translate-free"
-        : provider === "Gemini"
-          ? mockSettings.gemini.model
-          : mockSettings.openaiCompat.model;
+        : provider === "Offline"
+          ? "opus-mt-local"
+          : provider === "Gemini"
+            ? mockSettings.gemini.model
+            : mockSettings.openaiCompat.model;
     return {
       translatedText: "Hello",
       provider,
@@ -203,9 +217,11 @@ export async function translatePreview(
     const model =
       mockSettings.activeProvider === "GoogleFree"
         ? "google-translate-free"
-        : mockSettings.activeProvider === "Gemini"
-          ? mockSettings.gemini.model
-          : mockSettings.openaiCompat.model;
+        : mockSettings.activeProvider === "Offline"
+          ? "opus-mt-local"
+          : mockSettings.activeProvider === "Gemini"
+            ? mockSettings.gemini.model
+            : mockSettings.openaiCompat.model;
     return {
       translatedText: `[${req.targetLang}/${req.tone}] ${req.text}`,
       provider: mockSettings.activeProvider,
@@ -395,6 +411,74 @@ export async function onBarMoved(
   });
 }
 
+export async function listOfflinePacks(): Promise<OfflinePackStatus[]> {
+  if (!isTauriRuntime()) {
+    return OFFLINE_LANGUAGE_PACKS.map((pack) => ({
+      id: pack.id,
+      downloaded: mockOfflineDownloaded.has(pack.id),
+      sizeBytes: mockOfflineDownloaded.has(pack.id)
+        ? pack.approxSizeMb * 1024 * 1024
+        : 0,
+    }));
+  }
+  return invoke<OfflinePackStatus[]>("list_offline_packs");
+}
+
+export async function downloadOfflinePack(
+  packId: string
+): Promise<OfflinePackStatus> {
+  if (!isTauriRuntime()) {
+    mockOfflineDownloaded.add(packId);
+    const spec = OFFLINE_LANGUAGE_PACKS.find((p) => p.id === packId);
+    return {
+      id: packId,
+      downloaded: true,
+      sizeBytes: (spec?.approxSizeMb ?? 200) * 1024 * 1024,
+    };
+  }
+  return invoke<OfflinePackStatus>("download_offline_pack", { packId });
+}
+
+export async function cancelOfflineDownload(packId: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  return invoke<void>("cancel_offline_download", { packId });
+}
+
+export async function deleteOfflinePack(packId: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    mockOfflineDownloaded.delete(packId);
+    return;
+  }
+  return invoke<void>("delete_offline_pack", { packId });
+}
+
+export async function onOfflineDownloadProgress(
+  handler: (p: OfflineDownloadProgress) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<OfflineDownloadProgress>(
+    "qt://offline-download-progress",
+    (event) => {
+      handler(event.payload);
+    }
+  );
+}
+
+export async function onOfflinePacksChanged(
+  handler: () => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<void>("qt://offline-packs-changed", () => {
+    handler();
+  });
+}
+
 export function parseIpcError(err: unknown): IpcErrorPayload {
   if (typeof err === "object" && err !== null) {
     const record = err as Record<string, unknown>;
@@ -448,6 +532,15 @@ export function isAuthErrorCode(code: string): boolean {
     normalized.includes("key") ||
     normalized === "unauthorized" ||
     normalized === "forbidden"
+  );
+}
+
+export function isNetworkOrTimeoutError(code: string): boolean {
+  const normalized = code.toUpperCase();
+  return (
+    normalized === "NETWORK_UNAVAILABLE" ||
+    normalized === "TIMEOUT" ||
+    normalized === "NETWORKUNAVAILABLE"
   );
 }
 

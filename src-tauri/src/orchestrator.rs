@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -22,6 +23,7 @@ use crate::language_catalog::{
     normalize_source_lang, normalize_target_lang, push_recent_language, AUTO_CODE,
     MAX_RECENT_LANGUAGES,
 };
+use crate::offline::{OfflineDownloadProgress, OfflineModelManager, OfflinePackStatus};
 use crate::os_focus::{self, TargetWindowHandle};
 use crate::secrets::SecretManager;
 use crate::telemetry::SecretText;
@@ -34,10 +36,13 @@ pub const EVENT_SESSION_OPENED: &str = "qt://session-opened";
 pub const EVENT_SETTINGS_CHANGED: &str = "qt://settings-changed";
 pub const EVENT_OPEN_SETTINGS_TAB: &str = "qt://open-settings-tab";
 pub const EVENT_APPEND_CAPTURED_TEXT: &str = "qt://append-captured-text";
+pub const EVENT_OFFLINE_DOWNLOAD_PROGRESS: &str = "qt://offline-download-progress";
+pub const EVENT_OFFLINE_PACKS_CHANGED: &str = "qt://offline-packs-changed";
 
 pub struct AppState {
     pub settings_repo: SettingsRepository,
     pub history_store: HistoryStore,
+    pub offline_manager: OfflineModelManager,
     pub secret_manager: Arc<SecretManager>,
     pub settings: RwLock<AppSettings>,
     pub active_preview_cancel: Mutex<Option<CancellationToken>>,
@@ -54,6 +59,7 @@ impl AppState {
     pub fn initialize(
         settings_repo: SettingsRepository,
         history_store: HistoryStore,
+        models_dir: PathBuf,
         secret_manager: Arc<SecretManager>,
     ) -> Result<Self, AppError> {
         let loaded_settings = settings_repo.load().unwrap_or_else(|err| {
@@ -63,10 +69,12 @@ impl AppState {
 
         let http_client = build_http_client(false, true)?;
         let input_watcher = InputWatcherState::new(loaded_settings.auto_intercept_enabled);
+        let offline_manager = OfflineModelManager::new(models_dir)?;
 
         Ok(Self {
             settings_repo,
             history_store,
+            offline_manager,
             secret_manager,
             settings: RwLock::new(loaded_settings),
             active_preview_cancel: Mutex::new(None),
@@ -633,6 +641,39 @@ pub fn save_bar_position(app: &AppHandle, position: WindowPosition) -> Result<()
     Ok(())
 }
 
+pub fn list_offline_packs(state: &AppState) -> Vec<OfflinePackStatus> {
+    state.offline_manager.list_packs()
+}
+
+pub async fn download_offline_pack(
+    app: &AppHandle,
+    pack_id: &str,
+) -> Result<OfflinePackStatus, AppError> {
+    let state = app.state::<AppState>();
+    let status = state
+        .offline_manager
+        .download_pack(pack_id, |progress: OfflineDownloadProgress| {
+            let _ = app.emit(EVENT_OFFLINE_DOWNLOAD_PROGRESS, &progress);
+        })
+        .await?;
+
+    let packs = state.offline_manager.list_packs();
+    let _ = app.emit(EVENT_OFFLINE_PACKS_CHANGED, &packs);
+    Ok(status)
+}
+
+pub fn cancel_offline_download(state: &AppState, pack_id: &str) {
+    state.offline_manager.cancel_download(pack_id);
+}
+
+pub fn delete_offline_pack(app: &AppHandle, pack_id: &str) -> Result<(), AppError> {
+    let state = app.state::<AppState>();
+    state.offline_manager.delete_pack(pack_id)?;
+    let packs = state.offline_manager.list_packs();
+    let _ = app.emit(EVENT_OFFLINE_PACKS_CHANGED, &packs);
+    Ok(())
+}
+
 pub fn get_key_status(state: &AppState, provider: ProviderKind) -> Result<KeyStatus, AppError> {
     state.secret_manager.get_key_status(provider)
 }
@@ -882,6 +923,7 @@ mod tests {
         let state = AppState::initialize(
             SettingsRepository::new(dir.path().join("settings.json")),
             HistoryStore::new(dir.path().join("history.json")),
+            dir.path().join("offline_models"),
             Arc::new(SecretManager::new(
                 Arc::new(crate::secrets::InMemorySecretStore::default()),
                 Arc::new(crate::secrets::InMemoryEnvLookup::default()),

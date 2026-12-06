@@ -1,14 +1,20 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LanguagePicker } from "../../components/LanguagePicker";
 import {
+  cancelOfflineDownload,
   checkOsPermissions,
   clearHistory,
   copyTextToClipboard,
   deleteApiKey,
+  deleteOfflinePack,
+  downloadOfflinePack,
   formatShortcutDisplay,
   getHistory,
   getKeyStatus,
   getSettings,
+  listOfflinePacks,
+  onOfflineDownloadProgress,
+  onOfflinePacksChanged,
   onOpenSettingsTab,
   onSettingsChanged,
   openAccessibilitySettings,
@@ -24,6 +30,15 @@ import {
   pushRecentLanguage,
 } from "../../lib/languages";
 import {
+  OFFLINE_LANGUAGE_PACKS,
+  type OfflineDownloadProgress,
+  type OfflinePackStatus,
+} from "../../lib/offlineCatalog";
+import {
+  clearOfflinePipelineCache,
+  translateOffline,
+} from "../../lib/offlineEngine";
+import {
   DEFAULT_SETTINGS,
   PROVIDER_LABELS,
   TONE_LABELS,
@@ -38,6 +53,7 @@ import {
 const VALID_TABS: SettingsTab[] = [
   "provider",
   "shortcuts",
+  "offline",
   "history",
   "permissions",
 ];
@@ -133,6 +149,12 @@ function getKeyStatusBadge(
   label: string;
   toneClass: string;
 } {
+  if (activeProvider === "Offline") {
+    return {
+      label: "Built-in Local — Không cần API Key",
+      toneClass: "status-ok",
+    };
+  }
   if (activeProvider === "GoogleFree" || status?.source === "builtin") {
     return {
       label: "Built-in Free — Không cần API Key",
@@ -146,6 +168,10 @@ function getKeyStatusBadge(
     return { label: "Saved in OS Keychain", toneClass: "status-ok" };
   }
   return { label: "Loaded from Env Var", toneClass: "status-env" };
+}
+
+function formatMb(bytes: number): string {
+  return (bytes / (1024 * 1024)).toFixed(0);
 }
 
 export function SettingsWindow() {
@@ -176,6 +202,15 @@ export function SettingsWindow() {
     null
   );
 
+  const [offlinePacks, setOfflinePacks] = useState<OfflinePackStatus[]>([]);
+  const [offlineProgress, setOfflineProgress] = useState<
+    Record<string, OfflineDownloadProgress>
+  >({});
+  const [offlineFilter, setOfflineFilter] = useState("");
+  const [busyOfflinePackId, setBusyOfflinePackId] = useState<string | null>(
+    null
+  );
+
   const loadKeyStatusFor = useCallback(async (provider: ProviderKind) => {
     try {
       const status = await getKeyStatus(provider);
@@ -203,6 +238,15 @@ export function SettingsWindow() {
     }
   }, []);
 
+  const refreshOfflinePacks = useCallback(async () => {
+    try {
+      const packs = await listOfflinePacks();
+      setOfflinePacks(packs);
+    } catch (err) {
+      setErrorMessage(parseIpcError(err).message);
+    }
+  }, []);
+
   useEffect(() => {
     let mounted = true;
     void getSettings()
@@ -224,9 +268,13 @@ export function SettingsWindow() {
       });
 
     void refreshPermissions();
+    void refreshOfflinePacks();
 
     let unlistenSettings: (() => void) | undefined;
     let unlistenOpenTab: (() => void) | undefined;
+    let unlistenOfflineProgress: (() => void) | undefined;
+    let unlistenOfflinePacks: (() => void) | undefined;
+
     void onSettingsChanged((fresh) => {
       setSettings(fresh);
       lastSavedSettingsRef.current = fresh;
@@ -243,18 +291,55 @@ export function SettingsWindow() {
           void loadHistoryItems();
         } else if (tab === "permissions") {
           void refreshPermissions();
+        } else if (tab === "offline") {
+          void refreshOfflinePacks();
         }
       }
     }).then((fn) => {
       unlistenOpenTab = fn;
     });
 
+    void onOfflineDownloadProgress((progress) => {
+      setOfflineProgress((prev) => {
+        if (progress.status === "downloading") {
+          return { ...prev, [progress.packId]: progress };
+        }
+        const next = { ...prev };
+        delete next[progress.packId];
+        return next;
+      });
+      if (progress.status === "completed") {
+        setStatusMessage(`Offline pack "${progress.packId}" downloaded.`);
+        void refreshOfflinePacks();
+      } else if (progress.status === "error") {
+        setErrorMessage(
+          progress.errorMessage ??
+            `Failed to download offline pack "${progress.packId}".`
+        );
+      }
+    }).then((fn) => {
+      unlistenOfflineProgress = fn;
+    });
+
+    void onOfflinePacksChanged(() => {
+      void refreshOfflinePacks();
+    }).then((fn) => {
+      unlistenOfflinePacks = fn;
+    });
+
     return () => {
       mounted = false;
       unlistenSettings?.();
       unlistenOpenTab?.();
+      unlistenOfflineProgress?.();
+      unlistenOfflinePacks?.();
     };
-  }, [loadHistoryItems, loadKeyStatusFor, refreshPermissions]);
+  }, [
+    loadHistoryItems,
+    loadKeyStatusFor,
+    refreshOfflinePacks,
+    refreshPermissions,
+  ]);
 
   const handleTabChange = (tab: SettingsTab) => {
     setActiveTab(tab);
@@ -264,6 +349,8 @@ export function SettingsWindow() {
       void loadHistoryItems();
     } else if (tab === "permissions") {
       void refreshPermissions();
+    } else if (tab === "offline") {
+      void refreshOfflinePacks();
     } else if (tab === "provider") {
       void loadKeyStatusFor(settings.activeProvider);
     }
@@ -339,6 +426,37 @@ export function SettingsWindow() {
       const saved = await saveSettings(settings);
       setSettings(saved);
       lastSavedSettingsRef.current = saved;
+
+      if (saved.activeProvider === "Offline") {
+        const packs = await listOfflinePacks();
+        setOfflinePacks(packs);
+        const downloaded = packs.filter((p) => p.downloaded);
+        if (downloaded.length === 0) {
+          setErrorMessage(
+            "No offline language packs downloaded yet. Open the Offline Languages tab to download one."
+          );
+          return;
+        }
+        const downloadedIds = new Set(downloaded.map((p) => p.id));
+        const firstSpec = OFFLINE_LANGUAGE_PACKS.find((p) =>
+          downloadedIds.has(p.id)
+        );
+        const targetLang = firstSpec?.langCodes[0] ?? "vi";
+        const result = await translateOffline(
+          {
+            text: "Hello",
+            sourceLang: "en",
+            targetLang,
+            tone: "Neutral",
+          },
+          downloadedIds,
+          false
+        );
+        setTestResult(
+          `Connected (Offline · ${result.model}) in ${result.latencyMs} ms`
+        );
+        return;
+      }
 
       const result = await testProviderConnection(saved.activeProvider);
       setTestResult(
@@ -513,8 +631,96 @@ export function SettingsWindow() {
     }
   };
 
+  const handleToggleOfflineFallback = async (enabled: boolean) => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    const updated = { ...settings, offlineFallbackEnabled: enabled };
+    setSettings(updated);
+    try {
+      const saved = await saveSettings(updated);
+      setSettings(saved);
+      lastSavedSettingsRef.current = saved;
+      setStatusMessage(
+        enabled
+          ? "Automatic offline fallback enabled."
+          : "Automatic offline fallback disabled."
+      );
+    } catch (err) {
+      setSettings((prev) => ({ ...prev, offlineFallbackEnabled: !enabled }));
+      setErrorMessage(parseIpcError(err).message);
+    }
+  };
+
+  const handleDownloadPack = async (packId: string) => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setBusyOfflinePackId(packId);
+    try {
+      await downloadOfflinePack(packId);
+      await refreshOfflinePacks();
+    } catch (err) {
+      setErrorMessage(parseIpcError(err).message);
+    } finally {
+      setBusyOfflinePackId(null);
+    }
+  };
+
+  const handleCancelPackDownload = async (packId: string) => {
+    setErrorMessage(null);
+    try {
+      await cancelOfflineDownload(packId);
+      setOfflineProgress((prev) => {
+        const next = { ...prev };
+        delete next[packId];
+        return next;
+      });
+    } catch (err) {
+      setErrorMessage(parseIpcError(err).message);
+    }
+  };
+
+  const handleDeletePack = async (packId: string) => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setBusyOfflinePackId(packId);
+    try {
+      await deleteOfflinePack(packId);
+      clearOfflinePipelineCache();
+      await refreshOfflinePacks();
+      setStatusMessage(`Deleted offline pack "${packId}".`);
+    } catch (err) {
+      setErrorMessage(parseIpcError(err).message);
+    } finally {
+      setBusyOfflinePackId(null);
+    }
+  };
+
+  const offlineStatusMap = useMemo(() => {
+    const map = new Map<string, OfflinePackStatus>();
+    for (const status of offlinePacks) {
+      map.set(status.id, status);
+    }
+    return map;
+  }, [offlinePacks]);
+
+  const filteredOfflinePacks = useMemo(() => {
+    const q = offlineFilter.trim().toLowerCase();
+    if (!q) {
+      return OFFLINE_LANGUAGE_PACKS;
+    }
+    return OFFLINE_LANGUAGE_PACKS.filter(
+      (pack) =>
+        pack.id.toLowerCase().includes(q) ||
+        pack.name.toLowerCase().includes(q) ||
+        pack.nativeName.toLowerCase().includes(q) ||
+        pack.langCodes.some((c) => c.toLowerCase().includes(q))
+    );
+  }, [offlineFilter]);
+
   const keyBadge = getKeyStatusBadge(keyStatus, settings.activeProvider);
-  const isGoogleFree = settings.activeProvider === "GoogleFree";
+  const isBuiltinNoKeyProvider =
+    settings.activeProvider === "GoogleFree" ||
+    settings.activeProvider === "Offline";
 
   return (
     <div className="settings-window">
@@ -547,6 +753,15 @@ export function SettingsWindow() {
             onClick={() => handleTabChange("shortcuts")}
           >
             Shortcuts &amp; Behavior
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "offline"}
+            className={`settings-tab ${activeTab === "offline" ? "is-active" : ""}`}
+            onClick={() => handleTabChange("offline")}
+          >
+            Offline Languages
           </button>
           <button
             type="button"
@@ -634,12 +849,41 @@ export function SettingsWindow() {
                   Cloud, Corporate Gateway, or Local Ollama
                 </span>
               </button>
+
+              <button
+                type="button"
+                role="radio"
+                aria-checked={settings.activeProvider === "Offline"}
+                className={`provider-card ${settings.activeProvider === "Offline" ? "is-selected" : ""}`}
+                onClick={() => handleProviderSelect("Offline")}
+              >
+                <span className="provider-card-title">
+                  {PROVIDER_LABELS.Offline}
+                </span>
+                <span className="provider-card-sub">
+                  100% Local ONNX · Works without Internet
+                </span>
+              </button>
             </div>
 
-            {isGoogleFree ? (
+            {settings.activeProvider === "GoogleFree" ? (
               <div className="provider-builtin-note">
                 Dịch trực tiếp qua Google Translate miễn phí — không cần nhập API
                 Key. Bấm <strong>Test Connection</strong> để kiểm tra kết nối ngay.
+              </div>
+            ) : settings.activeProvider === "Offline" ? (
+              <div className="provider-builtin-note offline-provider-note">
+                <span>
+                  Dịch hoàn toàn Offline trên máy bằng mô hình neural Opus-MT
+                  (ONNX). Không gửi dữ liệu ra ngoài.
+                </span>
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  onClick={() => handleTabChange("offline")}
+                >
+                  Manage Offline Language Packs
+                </button>
               </div>
             ) : settings.activeProvider === "Gemini" ? (
               <div className="form-grid">
@@ -745,8 +989,8 @@ export function SettingsWindow() {
               <div>
                 <h3 className="subsection-heading">API Key</h3>
                 <p className="field-hint">
-                  {isGoogleFree
-                    ? "Google Translate (Free) works out of the box without any API key."
+                  {isBuiltinNoKeyProvider
+                    ? "This built-in provider works out of the box without any API key."
                     : "Stored securely in your OS Keychain. Raw keys are never sent back to the UI or written to settings.json."}
                 </p>
               </div>
@@ -755,7 +999,7 @@ export function SettingsWindow() {
               </span>
             </div>
 
-            {!isGoogleFree && (
+            {!isBuiltinNoKeyProvider && (
               <div className="key-input-row">
                 <input
                   type="password"
@@ -1100,6 +1344,166 @@ export function SettingsWindow() {
               >
                 Save Preferences
               </button>
+            </div>
+          </section>
+        )}
+
+        {activeTab === "offline" && (
+          <section className="settings-section" aria-label="Offline Languages">
+            <div className="section-header-row">
+              <div>
+                <h2 className="section-heading">Offline Language Packs</h2>
+                <p className="section-desc">
+                  Download neural translation packs (~200 MB each) to translate
+                  100% locally without Internet access.
+                </p>
+              </div>
+            </div>
+
+            <label className="toggle-row toggle-row-highlight">
+              <div>
+                <span className="field-label">
+                  Automatic Offline Fallback (Tự động chuyển sang Offline khi mất
+                  mạng)
+                </span>
+                <span className="field-hint">
+                  QuickTranslate uses fast online translation when connected and
+                  automatically falls back to downloaded offline neural packs
+                  whenever Wi-Fi/network is unavailable.
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                aria-label="Automatic offline fallback"
+                checked={settings.offlineFallbackEnabled}
+                onChange={(e) => {
+                  void handleToggleOfflineFallback(e.target.checked);
+                }}
+              />
+            </label>
+
+            <div className="offline-hub-card">
+              <div className="offline-hub-info">
+                <span className="offline-pack-title">
+                  English (Hub Language)
+                </span>
+                <span className="field-hint">
+                  Downloading any pack enables bidirectional translation with
+                  English AND offline pivot translation between any two
+                  downloaded languages (e.g. Vietnamese ↔ Japanese, Vietnamese ↔
+                  Portuguese).
+                </span>
+              </div>
+              <span className="status-pill status-ok">Built-in Ready</span>
+            </div>
+
+            <div className="form-field">
+              <input
+                type="text"
+                aria-label="Filter offline packs"
+                className="text-input"
+                placeholder="Filter offline packs (e.g. Vietnamese, Japanese, pt, zh)..."
+                value={offlineFilter}
+                onChange={(e) => setOfflineFilter(e.target.value)}
+              />
+            </div>
+
+            <div className="offline-pack-list">
+              {filteredOfflinePacks.map((pack) => {
+                const status = offlineStatusMap.get(pack.id);
+                const isDownloaded = Boolean(status?.downloaded);
+                const progress = offlineProgress[pack.id];
+                const isDownloading = progress?.status === "downloading";
+                const isBusy = busyOfflinePackId === pack.id;
+                const sizeLabel =
+                  isDownloaded && status && status.sizeBytes > 0
+                    ? `${formatMb(status.sizeBytes)} MB`
+                    : `~${pack.approxSizeMb} MB`;
+
+                return (
+                  <div key={pack.id} className="offline-pack-card">
+                    <div className="offline-pack-main">
+                      <div className="offline-pack-header">
+                        <span className="offline-pack-title">
+                          {pack.name}{" "}
+                          <span className="offline-pack-native">
+                            ({pack.nativeName})
+                          </span>
+                        </span>
+                        <span className="offline-pack-codes">
+                          {pack.langCodes.map((c) => c.toUpperCase()).join(", ")}
+                        </span>
+                        <span className="offline-pack-size">{sizeLabel}</span>
+                      </div>
+
+                      {isDownloading && progress && (
+                        <div className="offline-progress-wrap">
+                          <div
+                            className="offline-progress-bar"
+                            role="progressbar"
+                            aria-valuenow={Math.round(progress.percent)}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                          >
+                            <div
+                              className="offline-progress-fill"
+                              style={{
+                                width: `${Math.min(100, Math.max(0, progress.percent))}%`,
+                              }}
+                            />
+                          </div>
+                          <span className="offline-progress-text">
+                            {Math.round(progress.percent)}% ·{" "}
+                            {formatMb(progress.downloadedBytes)} /{" "}
+                            {formatMb(progress.totalBytes)} MB
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="offline-pack-actions">
+                      {isDownloading ? (
+                        <button
+                          type="button"
+                          className="btn-secondary btn-sm"
+                          onClick={() => {
+                            void handleCancelPackDownload(pack.id);
+                          }}
+                        >
+                          Cancel
+                        </button>
+                      ) : isDownloaded ? (
+                        <>
+                          <span className="status-pill status-ok">
+                            Downloaded ✓
+                          </span>
+                          <button
+                            type="button"
+                            className="btn-danger btn-sm"
+                            disabled={isBusy}
+                            onClick={() => {
+                              void handleDeletePack(pack.id);
+                            }}
+                          >
+                            Delete
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn-primary btn-sm"
+                          disabled={isBusy}
+                          onClick={() => {
+                            void handleDownloadPack(pack.id);
+                          }}
+                        >
+                          Download
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </section>
         )}

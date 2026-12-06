@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { FloatingBar } from "./FloatingBar";
 import * as ipc from "../../lib/ipc";
+import * as offlineEngine from "../../lib/offlineEngine";
 import {
   DEFAULT_SETTINGS,
   type AppSettings,
@@ -30,12 +31,20 @@ vi.mock("../../lib/ipc", async () => {
     openSettingsWindow: vi.fn(),
     openAccessibilitySettings: vi.fn(),
     setFloatingBarExpanded: vi.fn(),
+    listOfflinePacks: vi.fn(),
     onSessionOpened: vi.fn(),
     onAppendCapturedText: vi.fn(),
     onSettingsChanged: vi.fn(),
     onBarMoved: vi.fn(),
+    onOfflinePacksChanged: vi.fn(),
+    onOfflineDownloadProgress: vi.fn(),
   };
 });
+
+vi.mock("../../lib/offlineEngine", () => ({
+  translateOffline: vi.fn(),
+  clearOfflinePipelineCache: vi.fn(),
+}));
 
 describe("FloatingBar", () => {
   let sessionOpenedHandler:
@@ -89,6 +98,16 @@ describe("FloatingBar", () => {
     vi.mocked(ipc.onBarMoved).mockImplementation(async (cb) => {
       barMovedHandler = cb;
       return () => {};
+    });
+    vi.mocked(ipc.listOfflinePacks).mockResolvedValue([]);
+    vi.mocked(ipc.onOfflinePacksChanged).mockResolvedValue(() => {});
+    vi.mocked(ipc.onOfflineDownloadProgress).mockResolvedValue(() => {});
+    vi.mocked(offlineEngine.translateOffline).mockResolvedValue({
+      translatedText: "Offline hello",
+      provider: "Offline",
+      model: "opus-mt-vi-en",
+      latencyMs: 32,
+      usedOfflineFallback: true,
     });
   });
 
@@ -735,5 +754,90 @@ describe("FloatingBar", () => {
     } finally {
       platformSpy.mockRestore();
     }
+  });
+
+  it("Feature #2: automatically falls back to offline neural engine on NETWORK_UNAVAILABLE and inserts cleanly", async () => {
+    vi.mocked(ipc.listOfflinePacks).mockResolvedValue([
+      { id: "vi", downloaded: true, sizeBytes: 198 * 1024 * 1024 },
+    ]);
+    vi.mocked(ipc.translatePreview).mockRejectedValue({
+      code: "NETWORK_UNAVAILABLE",
+      message: "No internet connection.",
+    });
+
+    vi.useFakeTimers();
+    render(<FloatingBar />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const sourceTextarea = screen.getByLabelText(
+      "Source text"
+    ) as HTMLTextAreaElement;
+    fireEvent.change(sourceTextarea, { target: { value: "Xin chào" } });
+
+    await act(async () => {
+      vi.advanceTimersByTime(350);
+      await Promise.resolve();
+    });
+
+    expect(offlineEngine.translateOffline).toHaveBeenCalledWith(
+      {
+        text: "Xin chào",
+        sourceLang: "vi",
+        targetLang: "en",
+        tone: "Neutral",
+      },
+      new Set(["vi"]),
+      true
+    );
+
+    const preview = screen.getByLabelText(
+      "Translated preview"
+    ) as HTMLTextAreaElement;
+    expect(preview.value).toBe("Offline hello");
+    expect(screen.getByText("⚡ Offline Fallback")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    // Pressing Enter inserts the offline-translated preview cleanly
+    await act(async () => {
+      fireEvent.keyDown(sourceTextarea, { key: "Enter" });
+      await Promise.resolve();
+    });
+
+    expect(ipc.commitTranslation).toHaveBeenCalledWith({
+      sourceText: "Xin chào",
+      translatedText: "Offline hello",
+      sourceLang: "vi",
+      targetLang: "en",
+      tone: "Neutral",
+    });
+  });
+
+  it("Feature #2: shows Download Offline Pack button when network fails and offline pack is missing", async () => {
+    vi.mocked(ipc.listOfflinePacks).mockResolvedValue([]);
+    vi.mocked(ipc.translatePreview).mockRejectedValue({
+      code: "NETWORK_UNAVAILABLE",
+      message: "Cannot reach translation service.",
+    });
+
+    render(<FloatingBar />);
+    await waitFor(() => expect(ipc.listOfflinePacks).toHaveBeenCalled());
+
+    const sourceTextarea = screen.getByLabelText("Source text");
+    fireEvent.change(sourceTextarea, { target: { value: "Xin chào" } });
+    fireEvent.keyDown(sourceTextarea, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Cannot reach translation service."
+      );
+    });
+
+    const downloadBtn = screen.getByRole("button", {
+      name: "Download Offline Pack",
+    });
+    fireEvent.click(downloadBtn);
+    expect(ipc.openSettingsWindow).toHaveBeenCalledWith("offline");
   });
 });

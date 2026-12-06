@@ -8,8 +8,12 @@ import {
   formatShortcutDisplay,
   getSettings,
   isAuthErrorCode,
+  isNetworkOrTimeoutError,
+  listOfflinePacks,
   onAppendCapturedText,
   onBarMoved,
+  onOfflineDownloadProgress,
+  onOfflinePacksChanged,
   onSessionOpened,
   onSettingsChanged,
   openAccessibilitySettings,
@@ -26,6 +30,8 @@ import {
   normalizeLanguageCode,
   pushRecentLanguage,
 } from "../../lib/languages";
+import { resolveOfflineRoute } from "../../lib/offlineCatalog";
+import { translateOffline } from "../../lib/offlineEngine";
 import {
   DEFAULT_SETTINGS,
   TONE_LABELS,
@@ -36,6 +42,8 @@ import {
   type SourceLanguage,
   type TargetLanguage,
   type Tone,
+  type TranslatePreviewRequest,
+  type TranslateResult,
 } from "../../lib/types";
 
 const TONES: Tone[] = ["Neutral", "Formal", "Casual"];
@@ -44,6 +52,7 @@ const COMPACT_PROVIDER_LABELS: Record<ProviderKind, string> = {
   GoogleFree: "Google Dịch (Free)",
   Gemini: "Gemini AI",
   OpenAiCompat: "OpenAI",
+  Offline: "Offline Neural",
 };
 
 function makeTranslationKey(
@@ -72,6 +81,7 @@ export function FloatingBar() {
   const [warning, setWarning] = useState<string | null>(null);
   const [copiedNotice, setCopiedNotice] = useState(false);
   const [offCopiedNotice, setOffCopiedNotice] = useState(false);
+  const [usedOfflineFallback, setUsedOfflineFallback] = useState(false);
   const [activeLangPicker, setActiveLangPicker] = useState<
     "source" | "target" | null
   >(null);
@@ -82,6 +92,7 @@ export function FloatingBar() {
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isUserDraggingRef = useRef(false);
   const dragWindowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const downloadedPackIdsRef = useRef<Set<string>>(new Set());
   const scheduleDebouncedRef = useRef<
     (nextValue: string, enabledOverride?: boolean, delayOverrideMs?: number) => void
   >(() => {});
@@ -92,6 +103,51 @@ export function FloatingBar() {
 
   const sourceTextRef = useRef(sourceText);
   sourceTextRef.current = sourceText;
+
+  const refreshDownloadedPacks = useCallback(async () => {
+    try {
+      const packs = await listOfflinePacks();
+      downloadedPackIdsRef.current = new Set(
+        packs.filter((p) => p.downloaded).map((p) => p.id)
+      );
+    } catch {
+      // Keep previous pack cache if query fails
+    }
+  }, []);
+
+  const performTranslation = useCallback(
+    async (
+      req: TranslatePreviewRequest,
+      currentSettings: AppSettings
+    ): Promise<TranslateResult> => {
+      if (currentSettings.activeProvider === "Offline") {
+        return translateOffline(req, downloadedPackIdsRef.current, false);
+      }
+
+      try {
+        return await translatePreview(req);
+      } catch (err) {
+        const parsed = parseIpcError(err);
+        const normSource = normalizeLanguageCode(req.sourceLang, true);
+        const normTarget = normalizeLanguageCode(req.targetLang, false);
+        const canFallback =
+          currentSettings.offlineFallbackEnabled &&
+          isNetworkOrTimeoutError(parsed.code) &&
+          resolveOfflineRoute(
+            normSource,
+            normTarget,
+            req.text,
+            downloadedPackIdsRef.current
+          ) !== null;
+
+        if (canFallback) {
+          return translateOffline(req, downloadedPackIdsRef.current, true);
+        }
+        throw err;
+      }
+    },
+    []
+  );
 
   const runPreview = useCallback(
     async (
@@ -105,6 +161,7 @@ export function FloatingBar() {
         setTranslatedText("");
         setLatencyMs(null);
         setLastTranslatedKey("");
+        setUsedOfflineFallback(false);
         return;
       }
 
@@ -120,19 +177,24 @@ export function FloatingBar() {
       const seq = ++previewSeqRef.current;
       setIsTranslating(true);
       setError(null);
+      setUsedOfflineFallback(false);
 
       try {
-        const result = await translatePreview({
-          text,
-          sourceLang,
-          targetLang,
-          tone,
-        });
+        const result = await performTranslation(
+          {
+            text,
+            sourceLang,
+            targetLang,
+            tone,
+          },
+          settingsRef.current
+        );
         if (seq !== previewSeqRef.current) {
           return;
         }
         setTranslatedText(result.translatedText);
         setLatencyMs(result.latencyMs);
+        setUsedOfflineFallback(Boolean(result.usedOfflineFallback));
         setLastTranslatedKey(
           makeTranslationKey(text, sourceLang, targetLang, tone)
         );
@@ -152,7 +214,7 @@ export function FloatingBar() {
         }
       }
     },
-    []
+    [performTranslation]
   );
 
   useEffect(() => {
@@ -169,10 +231,14 @@ export function FloatingBar() {
         }
       });
 
+    void refreshDownloadedPacks();
+
     let unlistenSession: (() => void) | undefined;
     let unlistenAppend: (() => void) | undefined;
     let unlistenSettings: (() => void) | undefined;
     let unlistenMove: (() => void) | undefined;
+    let unlistenPacks: (() => void) | undefined;
+    let unlistenProgress: (() => void) | undefined;
 
     void onSessionOpened((payload) => {
       const raw = payload as SessionOpenedPayload | AppSettings;
@@ -197,6 +263,7 @@ export function FloatingBar() {
       setError(null);
       setWarning(null);
       setOffCopiedNotice(false);
+      setUsedOfflineFallback(false);
       setActiveLangPicker(null);
       void setFloatingBarExpanded(false);
       setIsTranslating(false);
@@ -306,12 +373,28 @@ export function FloatingBar() {
       unlistenMove = fn;
     });
 
+    void onOfflinePacksChanged(() => {
+      void refreshDownloadedPacks();
+    }).then((fn) => {
+      unlistenPacks = fn;
+    });
+
+    void onOfflineDownloadProgress((progress) => {
+      if (progress.status === "completed") {
+        void refreshDownloadedPacks();
+      }
+    }).then((fn) => {
+      unlistenProgress = fn;
+    });
+
     return () => {
       mounted = false;
       unlistenSession?.();
       unlistenAppend?.();
       unlistenSettings?.();
       unlistenMove?.();
+      unlistenPacks?.();
+      unlistenProgress?.();
       if (moveSaveTimerRef.current !== null) {
         clearTimeout(moveSaveTimerRef.current);
       }
@@ -322,7 +405,7 @@ export function FloatingBar() {
         clearTimeout(dragWindowTimerRef.current);
       }
     };
-  }, [runPreview]);
+  }, [refreshDownloadedPacks, runPreview]);
 
   const handleQuickClear = useCallback(() => {
     previewSeqRef.current += 1;
@@ -336,6 +419,7 @@ export function FloatingBar() {
     setError(null);
     setWarning(null);
     setOffCopiedNotice(false);
+    setUsedOfflineFallback(false);
     setIsTranslating(false);
     requestAnimationFrame(() => {
       sourceInputRef.current?.focus();
@@ -402,16 +486,20 @@ export function FloatingBar() {
         const seq = ++previewSeqRef.current;
         setIsTranslating(true);
         try {
-          const result = await translatePreview({
-            text: currentText,
-            sourceLang: settings.sourceLang,
-            targetLang: settings.targetLang,
-            tone: settings.tone,
-          });
+          const result = await performTranslation(
+            {
+              text: currentText,
+              sourceLang: settings.sourceLang,
+              targetLang: settings.targetLang,
+              tone: settings.tone,
+            },
+            settings
+          );
           if (seq === previewSeqRef.current) {
             textToCommit = result.translatedText;
             setTranslatedText(result.translatedText);
             setLatencyMs(result.latencyMs);
+            setUsedOfflineFallback(Boolean(result.usedOfflineFallback));
             setLastTranslatedKey(currentKey);
           } else {
             textToCommit = result.translatedText;
@@ -442,6 +530,7 @@ export function FloatingBar() {
         setLatencyMs(null);
         setError(null);
         setWarning(null);
+        setUsedOfflineFallback(false);
         setActiveLangPicker(null);
         void setFloatingBarExpanded(false);
       } else if (outcome.copiedFallback) {
@@ -458,11 +547,8 @@ export function FloatingBar() {
     isCommitting,
     isPreviewManuallyEdited,
     lastTranslatedKey,
-    settings.autoInterceptEnabled,
-    settings.maxInputChars,
-    settings.sourceLang,
-    settings.targetLang,
-    settings.tone,
+    performTranslation,
+    settings,
     sourceText,
     translatedText,
   ]);
@@ -489,6 +575,7 @@ export function FloatingBar() {
         setTranslatedText("");
         setLatencyMs(null);
         setLastTranslatedKey("");
+        setUsedOfflineFallback(false);
         setIsTranslating(false);
       }
     },
@@ -715,7 +802,13 @@ export function FloatingBar() {
   const showAccessibilityButton =
     Boolean(warning) && /accessibility/i.test(warning ?? "");
   const isAutoMode = settings.autoInterceptEnabled;
-  const isGoogleFree = settings.activeProvider === "GoogleFree";
+  const isDimmedTone =
+    settings.activeProvider === "GoogleFree" ||
+    settings.activeProvider === "Offline";
+  const showDownloadOfflineBtn =
+    Boolean(error) &&
+    (error?.code === "OFFLINE_PACK_MISSING" ||
+      isNetworkOrTimeoutError(error?.code ?? ""));
   const toggleModeShortcut = formatShortcutDisplay(
     settings.toggleModeHotkey || "CommandOrControl+;"
   );
@@ -805,11 +898,11 @@ export function FloatingBar() {
           </div>
 
           <div
-            className={`fb-tone-group ${isGoogleFree ? "is-dimmed" : ""}`}
+            className={`fb-tone-group ${isDimmedTone ? "is-dimmed" : ""}`}
             role="group"
             aria-label="Tone"
             title={
-              isGoogleFree
+              isDimmedTone
                 ? "Tone văn phong áp dụng khi dùng Gemini / OpenAI"
                 : undefined
             }
@@ -944,6 +1037,18 @@ export function FloatingBar() {
                     {latencyMs} ms
                   </span>
                 )}
+                {usedOfflineFallback && (
+                  <span className="fb-badge fb-badge-offline">
+                    ⚡ Offline Fallback
+                  </span>
+                )}
+                {!usedOfflineFallback &&
+                  settings.activeProvider === "Offline" &&
+                  latencyMs !== null && (
+                    <span className="fb-badge fb-badge-offline">
+                      ⚡ Offline Local
+                    </span>
+                  )}
                 {isPreviewManuallyEdited && (
                   <span className="fb-badge fb-badge-edited">Edited</span>
                 )}
@@ -987,6 +1092,17 @@ export function FloatingBar() {
                   }}
                 >
                   Grant Accessibility
+                </button>
+              )}
+              {showDownloadOfflineBtn && (
+                <button
+                  type="button"
+                  className="fb-banner-btn"
+                  onClick={() => {
+                    void openSettingsWindow("offline");
+                  }}
+                >
+                  Download Offline Pack
                 </button>
               )}
               {(Boolean(warning) ||

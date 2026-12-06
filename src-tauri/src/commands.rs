@@ -5,6 +5,7 @@ use crate::config::{
     ProviderKind, TranslatePreviewRequest, TranslateResult, WindowPosition,
 };
 use crate::error::AppError;
+use crate::offline::OfflinePackStatus;
 use crate::orchestrator::{self, AppState};
 use crate::os_focus;
 
@@ -110,4 +111,27 @@ pub fn open_settings_window(app: AppHandle, tab: Option<String>) -> Result<(), A
 #[tauri::command]
 pub fn set_floating_bar_expanded(app: AppHandle, expanded: bool) -> Result<(), AppError> {
     orchestrator::set_floating_bar_expanded(&app, expanded)
+}
+
+#[tauri::command]
+pub fn list_offline_packs(state: State<'_, AppState>) -> Vec<OfflinePackStatus> {
+    orchestrator::list_offline_packs(&state)
+}
+
+#[tauri::command]
+pub async fn download_offline_pack(
+    app: AppHandle,
+    pack_id: String,
+) -> Result<OfflinePackStatus, AppError> {
+    orchestrator::download_offline_pack(&app, &pack_id).await
+}
+
+#[tauri::command]
+pub fn cancel_offline_download(state: State<'_, AppState>, pack_id: String) {
+    orchestrator::cancel_offline_download(&state, &pack_id);
+}
+
+#[tauri::command]
+pub fn delete_offline_pack(app: AppHandle, pack_id: String) -> Result<(), AppError> {
+    orchestrator::delete_offline_pack(&app, &pack_id)
 }

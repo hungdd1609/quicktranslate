@@ -12,7 +12,7 @@ export type SourceLanguage = string;
 export type TargetLanguage = string;
 
 export type Tone = "Neutral" | "Formal" | "Casual";
-export type ProviderKind = "GoogleFree" | "Gemini" | "OpenAiCompat";
+export type ProviderKind = "GoogleFree" | "Gemini" | "OpenAiCompat" | "Offline";
 
 export interface GeminiConfig {
   model: string;
@@ -33,6 +33,7 @@ export interface AppSettings {
   hotkey: string;
   toggleModeHotkey: string;
   autoInterceptEnabled: boolean;
+  offlineFallbackEnabled: boolean;
   sourceLang: SourceLanguage;
   targetLang: TargetLanguage;
   recentLanguages: string[];
@@ -71,6 +72,7 @@ export interface TranslateResult {
   provider: ProviderKind;
   model: string;
   latencyMs: number;
+  usedOfflineFallback?: boolean;
 }
 
 export interface CommitRequest {
@@ -112,6 +114,7 @@ export const PROVIDER_LABELS: Record<ProviderKind, string> = {
   GoogleFree: "Google Translate (Free — No API Key)",
   Gemini: "Google Gemini AI (Tone-Aware)",
   OpenAiCompat: "OpenAI-Compatible / Local LLM",
+  Offline: "Offline Neural Model (100% Local)",
 };
 
 export const TONE_LABELS: Record<Tone, string> = {
@@ -121,10 +124,11 @@ export const TONE_LABELS: Record<Tone, string> = {
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  schemaVersion: 3,
+  schemaVersion: 4,
   hotkey: "CommandOrControl+Alt+T",
   toggleModeHotkey: "CommandOrControl+;",
   autoInterceptEnabled: true,
+  offlineFallbackEnabled: true,
   sourceLang: "vi",
   targetLang: "en",
   recentLanguages: [...DEFAULT_RECENT_LANGUAGES],

@@ -74,7 +74,7 @@ pub trait Translator: Send + Sync {
 
 /// Returns `true` when running inside a packaged macOS `.app` bundle that accidentally
 /// inherited an ephemeral IDE tool-runner localhost proxy (`ANTIGRAVITY_SOURCE_METADATA`).
-fn has_ephemeral_ide_proxy() -> bool {
+pub(crate) fn has_ephemeral_ide_proxy() -> bool {
     if std::env::var_os("ANTIGRAVITY_SOURCE_METADATA").is_none() {
         return false;
     }
@@ -141,6 +141,10 @@ pub fn build_translator_for_provider(
                 api_key,
             )?))
         }
+        ProviderKind::Offline => Err(AppError::ConfigError(
+            "Offline neural translation runs locally inside the WebView via qtmodel://. Download a language pack in Settings -> Provider & Offline Packs."
+                .into(),
+        )),
     }
 }
 

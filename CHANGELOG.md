@@ -2,6 +2,12 @@
 
 All notable changes to **QuickTranslate** are documented in this file.
 
+## [0.4.0] - 2026-12-07
+
+### Added
+- **Downloadable Offline Neural Language Packs (`Settings → Offline Languages`):** Download quantized MarianNMT (`Opus-MT` ONNX WASM) packs for 16 languages (`vi`, `zh-CN`/`zh-TW`, `ja`, `pt`, `fr`, `es`, `de`, `ru`, `id`, `it`, `nl`, `ar`, `th`, `lo`, `km`, `tr` + built-in `en` hub) with streaming progress, cancel, and reference-counted delete, served strictly locally via custom `qtmodel://` protocol.
+- **Automatic Offline Fallback (`offlineFallbackEnabled`):** Seamlessly switches to downloaded local neural models (`⚡ Offline Fallback`, supporting both direct `X ↔ EN` and 2-hop `X → EN → Y` pivot routes) whenever network/Wi-Fi is unavailable or times out, plus a dedicated `Offline` provider option.
+
 ## [0.3.0] - 2026-12-07
 
 ### Added

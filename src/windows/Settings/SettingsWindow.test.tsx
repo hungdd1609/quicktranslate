@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { SettingsWindow } from "./SettingsWindow";
 import * as ipc from "../../lib/ipc";
+import type { OfflineDownloadProgress } from "../../lib/offlineCatalog";
 import { DEFAULT_SETTINGS, type HistoryItem } from "../../lib/types";
 
 vi.mock("../../lib/ipc", async () => {
@@ -20,17 +21,26 @@ vi.mock("../../lib/ipc", async () => {
     clearHistory: vi.fn(),
     checkOsPermissions: vi.fn(),
     openAccessibilitySettings: vi.fn(),
+    listOfflinePacks: vi.fn(),
+    downloadOfflinePack: vi.fn(),
+    cancelOfflineDownload: vi.fn(),
+    deleteOfflinePack: vi.fn(),
     onSettingsChanged: vi.fn(),
     onOpenSettingsTab: vi.fn(),
+    onOfflineDownloadProgress: vi.fn(),
+    onOfflinePacksChanged: vi.fn(),
   };
 });
 
 describe("SettingsWindow", () => {
   let openTabHandler: ((tab: string) => void) | null = null;
+  let offlineProgressHandler: ((p: OfflineDownloadProgress) => void) | null =
+    null;
 
   beforeEach(() => {
     vi.clearAllMocks();
     openTabHandler = null;
+    offlineProgressHandler = null;
     vi.mocked(ipc.getSettings).mockResolvedValue({ ...DEFAULT_SETTINGS });
     vi.mocked(ipc.saveSettings).mockImplementation(async (s) => s);
     vi.mocked(ipc.getKeyStatus).mockImplementation(async (provider) => {
@@ -76,6 +86,22 @@ describe("SettingsWindow", () => {
       openTabHandler = cb;
       return () => {};
     });
+    vi.mocked(ipc.listOfflinePacks).mockResolvedValue([
+      { id: "vi", downloaded: false, sizeBytes: 0 },
+      { id: "ja", downloaded: false, sizeBytes: 0 },
+    ]);
+    vi.mocked(ipc.downloadOfflinePack).mockResolvedValue({
+      id: "ja",
+      downloaded: true,
+      sizeBytes: 195 * 1024 * 1024,
+    });
+    vi.mocked(ipc.cancelOfflineDownload).mockResolvedValue();
+    vi.mocked(ipc.deleteOfflinePack).mockResolvedValue();
+    vi.mocked(ipc.onOfflineDownloadProgress).mockImplementation(async (cb) => {
+      offlineProgressHandler = cb;
+      return () => {};
+    });
+    vi.mocked(ipc.onOfflinePacksChanged).mockResolvedValue(() => {});
   });
 
   it("defaults to GoogleFree with Built-in Free badge and manages Gemini/OpenAI keys + Test Connection", async () => {
@@ -463,6 +489,85 @@ describe("SettingsWindow", () => {
           recentLanguages: expect.arrayContaining(["ko"]),
         })
       );
+    });
+  });
+
+  it("Feature #2: manages Offline Languages packs, live progress, delete, and offlineFallbackEnabled toggle", async () => {
+    render(<SettingsWindow />);
+    await waitFor(() => expect(ipc.getSettings).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole("tab", { name: "Offline Languages" }));
+
+    expect(screen.getByText("English (Hub Language)")).toBeInTheDocument();
+    expect(screen.getByText("Built-in Ready")).toBeInTheDocument();
+
+    // Toggle offlineFallbackEnabled
+    const fallbackToggle = screen.getByLabelText(
+      "Automatic offline fallback"
+    ) as HTMLInputElement;
+    expect(fallbackToggle.checked).toBe(true);
+    fireEvent.click(fallbackToggle);
+    await waitFor(() => {
+      expect(ipc.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ offlineFallbackEnabled: false })
+      );
+    });
+
+    // Filter packs to Japanese
+    fireEvent.change(screen.getByLabelText("Filter offline packs"), {
+      target: { value: "Japanese" },
+    });
+    expect(screen.getByText(/日本語/)).toBeInTheDocument();
+    expect(screen.queryByText(/Tiếng Việt/)).not.toBeInTheDocument();
+
+    // Click Download on Japanese pack
+    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    await waitFor(() => {
+      expect(ipc.downloadOfflinePack).toHaveBeenCalledWith("ja");
+    });
+
+    // Simulate live download progress event
+    act(() => {
+      offlineProgressHandler?.({
+        packId: "ja",
+        downloadedBytes: 50 * 1024 * 1024,
+        totalBytes: 100 * 1024 * 1024,
+        currentFile: "onnx/encoder_model_quantized.onnx",
+        percent: 50,
+        status: "downloading",
+      });
+    });
+
+    expect(screen.getByRole("progressbar")).toHaveAttribute(
+      "aria-valuenow",
+      "50"
+    );
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+
+    // Complete download and verify Downloaded ✓ + Delete
+    vi.mocked(ipc.listOfflinePacks).mockResolvedValue([
+      { id: "vi", downloaded: false, sizeBytes: 0 },
+      { id: "ja", downloaded: true, sizeBytes: 195 * 1024 * 1024 },
+    ]);
+    await act(async () => {
+      offlineProgressHandler?.({
+        packId: "ja",
+        downloadedBytes: 100 * 1024 * 1024,
+        totalBytes: 100 * 1024 * 1024,
+        currentFile: "done",
+        percent: 100,
+        status: "completed",
+      });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Downloaded ✓")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() => {
+      expect(ipc.deleteOfflinePack).toHaveBeenCalledWith("ja");
     });
   });
 });
