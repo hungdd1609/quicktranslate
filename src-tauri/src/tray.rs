@@ -6,6 +6,7 @@ use tauri::{AppHandle, Manager, Wry};
 
 use crate::config::{AppSettings, Tone};
 use crate::error::AppError;
+use crate::i18n::{self, TrayStrings, SUPPORTED_UI_LOCALES};
 use crate::language_catalog::{
     language_english_name, push_recent_language, AUTO_CODE, DEFAULT_RECENT_LANGUAGES,
 };
@@ -33,19 +34,35 @@ const ID_TONE_NEUTRAL: &str = "tray_tone_neutral";
 const ID_TONE_FORMAL: &str = "tray_tone_formal";
 const ID_TONE_CASUAL: &str = "tray_tone_casual";
 
+const ID_UI_LANG_AUTO: &str = "tray_ui_lang_auto";
+const UI_LANG_PREFIX: &str = "tray_ui_lang_";
+
 pub struct TrayMenuHandles {
     toggle_auto_intercept: MenuItem<Wry>,
     selection_translate: CheckMenuItem<Wry>,
+    open_bar: MenuItem<Wry>,
+    source_submenu: Submenu<Wry>,
+    target_submenu: Submenu<Wry>,
+    selection_submenu: Submenu<Wry>,
+    tone_submenu: Submenu<Wry>,
+    ui_lang_submenu: Submenu<Wry>,
     src_auto: CheckMenuItem<Wry>,
     src_slots: Vec<CheckMenuItem<Wry>>,
     src_codes: Mutex<Vec<String>>,
+    src_more: MenuItem<Wry>,
     tgt_slots: Vec<CheckMenuItem<Wry>>,
     tgt_codes: Mutex<Vec<String>>,
+    tgt_more: MenuItem<Wry>,
     sel_slots: Vec<CheckMenuItem<Wry>>,
     sel_codes: Mutex<Vec<String>>,
+    sel_more: MenuItem<Wry>,
     tone_neutral: CheckMenuItem<Wry>,
     tone_formal: CheckMenuItem<Wry>,
     tone_casual: CheckMenuItem<Wry>,
+    ui_lang_auto: CheckMenuItem<Wry>,
+    ui_lang_items: Vec<(String, CheckMenuItem<Wry>)>,
+    open_settings: MenuItem<Wry>,
+    quit: MenuItem<Wry>,
 }
 
 fn format_tray_language_label(code: &str) -> String {
@@ -116,13 +133,17 @@ fn format_hotkey_hint(raw: &str) -> String {
         .join("+")
 }
 
-fn auto_mode_menu_label(enabled: bool, toggle_hotkey: &str) -> String {
-    let state_label = if enabled { "ON" } else { "OFF" };
+fn auto_mode_menu_label(strings: &TrayStrings, enabled: bool, toggle_hotkey: &str) -> String {
+    let base = if enabled {
+        strings.auto_input_mode_on
+    } else {
+        strings.auto_input_mode_off
+    };
     let hint = format_hotkey_hint(toggle_hotkey);
     if hint.is_empty() {
-        format!("Auto Input Mode: {state_label}")
+        base.to_string()
     } else {
-        format!("Auto Input Mode: {state_label} ({hint})")
+        format!("{base} ({hint})")
     }
 }
 
@@ -138,10 +159,16 @@ fn set_macos_tray_title(tray: &tauri::tray::TrayIcon<Wry>, enabled: bool) {
 }
 
 pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandles, AppError> {
+    let strings = i18n::tray_strings(i18n::resolve_ui_locale(&initial.ui_language));
+
     let toggle_auto_intercept = MenuItem::with_id(
         app,
         ID_TOGGLE_AUTO_INTERCEPT,
-        auto_mode_menu_label(initial.auto_intercept_enabled, &initial.toggle_mode_hotkey),
+        auto_mode_menu_label(
+            &strings,
+            initial.auto_intercept_enabled,
+            &initial.toggle_mode_hotkey,
+        ),
         true,
         None::<&str>,
     )
@@ -150,20 +177,20 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
     let selection_translate = CheckMenuItem::with_id(
         app,
         ID_SELECTION_TRANSLATE,
-        "Mouse Selection Tooltip (Highlight to Translate)",
+        strings.selection_tooltip,
         true,
         initial.selection_translate_enabled,
         None::<&str>,
     )
     .map_err(|e| AppError::ConfigError(format!("Tray menu error: {e}")))?;
 
-    let open_bar = MenuItem::with_id(app, ID_OPEN_BAR, "Open Translate Bar", true, None::<&str>)
+    let open_bar = MenuItem::with_id(app, ID_OPEN_BAR, strings.open_bar, true, None::<&str>)
         .map_err(|e| AppError::ConfigError(format!("Tray menu error: {e}")))?;
 
     let src_auto = CheckMenuItem::with_id(
         app,
         ID_SRC_AUTO,
-        "Auto Detect",
+        strings.auto_detect,
         true,
         initial.source_lang == AUTO_CODE,
         None::<&str>,
@@ -192,7 +219,7 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
     let src_more = MenuItem::with_id(
         app,
         ID_MORE_LANGUAGES_SRC,
-        "More Languages... (Settings)",
+        strings.more_languages,
         true,
         None::<&str>,
     )
@@ -206,7 +233,7 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
     src_items.push(&src_sep);
     src_items.push(&src_more);
 
-    let source_submenu = Submenu::with_items(app, "Chat Input Language", true, &src_items)
+    let source_submenu = Submenu::with_items(app, strings.chat_input_lang, true, &src_items)
         .map_err(|e| AppError::ConfigError(format!("Tray submenu error: {e}")))?;
 
     let tgt_codes_list =
@@ -229,7 +256,7 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
     let tgt_more = MenuItem::with_id(
         app,
         ID_MORE_LANGUAGES_TGT,
-        "More Languages... (Settings)",
+        strings.more_languages,
         true,
         None::<&str>,
     )
@@ -242,7 +269,7 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
     tgt_items.push(&tgt_sep);
     tgt_items.push(&tgt_more);
 
-    let target_submenu = Submenu::with_items(app, "Chat Output Language", true, &tgt_items)
+    let target_submenu = Submenu::with_items(app, strings.chat_output_lang, true, &tgt_items)
         .map_err(|e| AppError::ConfigError(format!("Tray submenu error: {e}")))?;
 
     let sel_codes_list = tray_display_codes(
@@ -267,7 +294,7 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
     let sel_more = MenuItem::with_id(
         app,
         ID_MORE_LANGUAGES_SEL,
-        "More Languages... (Settings)",
+        strings.more_languages,
         true,
         None::<&str>,
     )
@@ -281,13 +308,13 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
     sel_items.push(&sel_more);
 
     let selection_submenu =
-        Submenu::with_items(app, "Reading Tooltip Language", true, &sel_items)
+        Submenu::with_items(app, strings.reading_tooltip_lang, true, &sel_items)
             .map_err(|e| AppError::ConfigError(format!("Tray submenu error: {e}")))?;
 
     let tone_neutral = CheckMenuItem::with_id(
         app,
         ID_TONE_NEUTRAL,
-        Tone::Neutral.display_label(),
+        strings.tone_neutral,
         true,
         initial.tone == Tone::Neutral,
         None::<&str>,
@@ -296,7 +323,7 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
     let tone_formal = CheckMenuItem::with_id(
         app,
         ID_TONE_FORMAL,
-        Tone::Formal.display_label(),
+        strings.tone_formal,
         true,
         initial.tone == Tone::Formal,
         None::<&str>,
@@ -305,7 +332,7 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
     let tone_casual = CheckMenuItem::with_id(
         app,
         ID_TONE_CASUAL,
-        Tone::Casual.display_label(),
+        strings.tone_casual,
         true,
         initial.tone == Tone::Casual,
         None::<&str>,
@@ -314,20 +341,58 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
 
     let tone_submenu = Submenu::with_items(
         app,
-        "Tone",
+        strings.tone_menu,
         true,
         &[&tone_neutral, &tone_formal, &tone_casual],
     )
     .map_err(|e| AppError::ConfigError(format!("Tray submenu error: {e}")))?;
+
+    let ui_lang_auto = CheckMenuItem::with_id(
+        app,
+        ID_UI_LANG_AUTO,
+        strings.ui_language_auto,
+        true,
+        initial.ui_language.eq_ignore_ascii_case("auto"),
+        None::<&str>,
+    )
+    .map_err(|e| AppError::ConfigError(format!("Tray menu error: {e}")))?;
+    let ui_lang_sep = PredefinedMenuItem::separator(app)
+        .map_err(|e| AppError::ConfigError(format!("Tray separator error: {e}")))?;
+
+    let mut ui_lang_items = Vec::with_capacity(SUPPORTED_UI_LOCALES.len());
+    for code in SUPPORTED_UI_LOCALES {
+        let item = CheckMenuItem::with_id(
+            app,
+            format!("{UI_LANG_PREFIX}{code}"),
+            i18n::ui_language_display_name(code),
+            true,
+            initial.ui_language == code,
+            None::<&str>,
+        )
+        .map_err(|e| AppError::ConfigError(format!("Tray menu error: {e}")))?;
+        ui_lang_items.push((code.to_string(), item));
+    }
+
+    let mut ui_lang_menu_refs: Vec<&dyn IsMenuItem<Wry>> =
+        Vec::with_capacity(ui_lang_items.len() + 2);
+    ui_lang_menu_refs.push(&ui_lang_auto);
+    ui_lang_menu_refs.push(&ui_lang_sep);
+    for (_, item) in &ui_lang_items {
+        ui_lang_menu_refs.push(item);
+    }
+
+    let ui_lang_submenu =
+        Submenu::with_items(app, strings.ui_language_menu, true, &ui_lang_menu_refs)
+            .map_err(|e| AppError::ConfigError(format!("Tray submenu error: {e}")))?;
 
     let sep1 = PredefinedMenuItem::separator(app)
         .map_err(|e| AppError::ConfigError(format!("Tray separator error: {e}")))?;
     let sep2 = PredefinedMenuItem::separator(app)
         .map_err(|e| AppError::ConfigError(format!("Tray separator error: {e}")))?;
 
-    let open_settings = MenuItem::with_id(app, ID_OPEN_SETTINGS, "Settings...", true, None::<&str>)
+    let open_settings = MenuItem::with_id(app, ID_OPEN_SETTINGS, strings.settings, true, None::<&str>)
         .map_err(|e| AppError::ConfigError(format!("Tray menu error: {e}")))?;
-    let quit = MenuItem::with_id(app, ID_QUIT, "Quit QuickTranslate", true, None::<&str>)
+    let quit = MenuItem::with_id(app, ID_QUIT, strings.quit, true, None::<&str>)
         .map_err(|e| AppError::ConfigError(format!("Tray menu error: {e}")))?;
 
     let menu = Menu::with_items(
@@ -342,6 +407,7 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
             &selection_submenu,
             &tone_submenu,
             &sep2,
+            &ui_lang_submenu,
             &open_settings,
             &quit,
         ],
@@ -367,23 +433,39 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
     Ok(TrayMenuHandles {
         toggle_auto_intercept,
         selection_translate,
+        open_bar,
+        source_submenu,
+        target_submenu,
+        selection_submenu,
+        tone_submenu,
+        ui_lang_submenu,
         src_auto,
         src_slots,
         src_codes: Mutex::new(src_codes_list),
+        src_more,
         tgt_slots,
         tgt_codes: Mutex::new(tgt_codes_list),
+        tgt_more,
         sel_slots,
         sel_codes: Mutex::new(sel_codes_list),
+        sel_more,
         tone_neutral,
         tone_formal,
         tone_casual,
+        ui_lang_auto,
+        ui_lang_items,
+        open_settings,
+        quit,
     })
 }
 
 pub fn sync_tray_menu(app: &AppHandle, handles: &TrayMenuHandles, settings: &AppSettings) {
+    let strings = i18n::tray_strings(i18n::resolve_ui_locale(&settings.ui_language));
+
     let _ = handles
         .toggle_auto_intercept
         .set_text(auto_mode_menu_label(
+            &strings,
             settings.auto_intercept_enabled,
             &settings.toggle_mode_hotkey,
         ));
@@ -391,10 +473,24 @@ pub fn sync_tray_menu(app: &AppHandle, handles: &TrayMenuHandles, settings: &App
         set_macos_tray_title(&tray, settings.auto_intercept_enabled);
     }
 
+    let _ = handles.selection_translate.set_text(strings.selection_tooltip);
     let _ = handles
         .selection_translate
         .set_checked(settings.selection_translate_enabled);
 
+    let _ = handles.open_bar.set_text(strings.open_bar);
+    let _ = handles.source_submenu.set_text(strings.chat_input_lang);
+    let _ = handles.target_submenu.set_text(strings.chat_output_lang);
+    let _ = handles.selection_submenu.set_text(strings.reading_tooltip_lang);
+    let _ = handles.tone_submenu.set_text(strings.tone_menu);
+    let _ = handles.ui_lang_submenu.set_text(strings.ui_language_menu);
+    let _ = handles.src_more.set_text(strings.more_languages);
+    let _ = handles.tgt_more.set_text(strings.more_languages);
+    let _ = handles.sel_more.set_text(strings.more_languages);
+    let _ = handles.open_settings.set_text(strings.settings);
+    let _ = handles.quit.set_text(strings.quit);
+
+    let _ = handles.src_auto.set_text(strings.auto_detect);
     let _ = handles
         .src_auto
         .set_checked(settings.source_lang == AUTO_CODE);
@@ -439,9 +535,19 @@ pub fn sync_tray_menu(app: &AppHandle, handles: &TrayMenuHandles, settings: &App
         }
     }
 
+    let _ = handles.tone_neutral.set_text(strings.tone_neutral);
     let _ = handles.tone_neutral.set_checked(settings.tone == Tone::Neutral);
+    let _ = handles.tone_formal.set_text(strings.tone_formal);
     let _ = handles.tone_formal.set_checked(settings.tone == Tone::Formal);
+    let _ = handles.tone_casual.set_text(strings.tone_casual);
     let _ = handles.tone_casual.set_checked(settings.tone == Tone::Casual);
+
+    let is_auto = settings.ui_language.eq_ignore_ascii_case("auto");
+    let _ = handles.ui_lang_auto.set_text(strings.ui_language_auto);
+    let _ = handles.ui_lang_auto.set_checked(is_auto);
+    for (code, item) in &handles.ui_lang_items {
+        let _ = item.set_checked(!is_auto && settings.ui_language == *code);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -500,6 +606,14 @@ fn handle_tray_menu_event(app: &AppHandle, id: &str) {
         } else {
             Ok(())
         }
+    } else if id == ID_UI_LANG_AUTO {
+        orchestrator::update_settings_from_tray(app, |s| {
+            orchestrator::apply_tray_ui_language(s, "auto");
+        })
+    } else if let Some(ui_code) = id.strip_prefix(UI_LANG_PREFIX) {
+        orchestrator::update_settings_from_tray(app, |s| {
+            orchestrator::apply_tray_ui_language(s, ui_code);
+        })
     } else {
         match id {
             ID_TOGGLE_AUTO_INTERCEPT => {

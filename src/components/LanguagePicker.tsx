@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { getUiStrings } from "../i18n";
 import {
   AUTO_LANGUAGE_OPTION,
   POPULAR_LANGUAGES,
@@ -7,6 +8,7 @@ import {
   searchLanguages,
   type LanguageOption,
 } from "../lib/languages";
+import type { UiLanguage } from "../lib/types";
 
 export interface LanguagePickerProps {
   mode: "source" | "target";
@@ -15,6 +17,7 @@ export interface LanguagePickerProps {
   onSelect: (code: string) => void;
   onClose: () => void;
   variant?: "compact" | "modal";
+  uiLanguage?: UiLanguage;
 }
 
 export function LanguagePicker({
@@ -24,7 +27,9 @@ export function LanguagePicker({
   onSelect,
   onClose,
   variant = "compact",
+  uiLanguage = "en",
 }: LanguagePickerProps) {
+  const t = getUiStrings(uiLanguage);
   const includeAuto = mode === "source";
   const normalizedSelected = normalizeLanguageCode(selectedCode, includeAuto);
 
@@ -123,7 +128,7 @@ export function LanguagePicker({
           autoFocus
           aria-label="Search languages"
           className="lp-search-input"
-          placeholder="Search 105+ languages (e.g. Japanese, tiếng Nhật, ja)..."
+          placeholder={t.languagePicker.searchPlaceholder}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={handleSearchKeyDown}
@@ -133,7 +138,7 @@ export function LanguagePicker({
             type="button"
             className="lp-clear-btn"
             aria-label="Clear language search"
-            title="Clear search"
+            title={t.languagePicker.clearSearchTitle}
             onClick={() => {
               setQuery("");
               searchInputRef.current?.focus();
@@ -146,7 +151,7 @@ export function LanguagePicker({
           type="button"
           className="lp-close-btn"
           aria-label="Close language picker"
-          title="Close"
+          title={t.languagePicker.closeTitle}
           onClick={onClose}
         >
           ×
@@ -155,7 +160,9 @@ export function LanguagePicker({
 
       {query.trim() === "" && popularChips.length > 0 && (
         <div className="lp-recent-row" aria-label="Popular languages">
-          <span className="lp-recent-label lp-popular-label">★ Popular</span>
+          <span className="lp-recent-label lp-popular-label">
+            {t.languagePicker.popularLabel}
+          </span>
           <div className="lp-recent-chips">
             {popularChips.map((chip) => {
               const isSelected = chip.code === normalizedSelected;
@@ -167,7 +174,7 @@ export function LanguagePicker({
                   aria-pressed={isSelected}
                   onClick={() => onSelect(chip.code)}
                 >
-                  {chip.code === "auto" ? "Auto Detect" : chip.name}
+                  {chip.code === "auto" ? t.common.autoDetect : chip.name}
                 </button>
               );
             })}
@@ -177,7 +184,7 @@ export function LanguagePicker({
 
       {query.trim() === "" && extraRecentChips.length > 0 && (
         <div className="lp-recent-row" aria-label="Recent languages">
-          <span className="lp-recent-label">Recent</span>
+          <span className="lp-recent-label">{t.languagePicker.recentLabel}</span>
           <div className="lp-recent-chips">
             {extraRecentChips.map((chip) => {
               const isSelected = chip.code === normalizedSelected;
@@ -203,7 +210,7 @@ export function LanguagePicker({
         aria-label="All languages"
       >
         {filtered.length === 0 ? (
-          <div className="lp-empty">No matching languages found.</div>
+          <div className="lp-empty">{t.languagePicker.emptyResult}</div>
         ) : (
           filtered.map((opt) => {
             const isSelected = opt.code === normalizedSelected;
@@ -223,7 +230,9 @@ export function LanguagePicker({
                   {isSelected ? "✓" : ""}
                 </span>
                 <span className="lp-option-labels">
-                  <span className="lp-option-name">{opt.name}</span>
+                  <span className="lp-option-name">
+                    {opt.code === "auto" ? t.common.autoDetect : opt.name}
+                  </span>
                   {showNative && (
                     <span className="lp-option-native">{opt.nativeName}</span>
                   )}

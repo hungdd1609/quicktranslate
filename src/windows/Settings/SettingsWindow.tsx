@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LanguagePicker } from "../../components/LanguagePicker";
 import {
+  formatUiString,
+  getUiStrings,
+  resolveUiLocale,
+  UI_LANGUAGE_OPTIONS,
+  type UiStrings,
+} from "../../i18n";
+import {
   cancelOfflineDownload,
   checkOsPermissions,
   clearHistory,
@@ -41,14 +48,13 @@ import {
 } from "../../lib/offlineEngine";
 import {
   DEFAULT_SETTINGS,
-  PROVIDER_LABELS,
-  TONE_LABELS,
   type AppSettings,
   type HistoryItem,
   type KeyStatus,
   type OsPermissionStatus,
   type ProviderKind,
   type Tone,
+  type UiLanguage,
 } from "../../lib/types";
 
 const VALID_TABS: SettingsTab[] = [
@@ -145,30 +151,31 @@ function formatAcceleratorFromKeyEvent(
 
 function getKeyStatusBadge(
   status: KeyStatus | null,
-  activeProvider: ProviderKind
+  activeProvider: ProviderKind,
+  t: UiStrings
 ): {
   label: string;
   toneClass: string;
 } {
   if (activeProvider === "Offline") {
     return {
-      label: "Built-in Local — Không cần API Key",
+      label: t.settings.provider.statusBuiltinLocal,
       toneClass: "status-ok",
     };
   }
   if (activeProvider === "GoogleFree" || status?.source === "builtin") {
     return {
-      label: "Built-in Free — Không cần API Key",
+      label: t.settings.provider.statusBuiltinFree,
       toneClass: "status-ok",
     };
   }
   if (!status || !status.hasKey || status.source === "none") {
-    return { label: "Not Configured", toneClass: "status-none" };
+    return { label: t.settings.provider.statusMissingKey, toneClass: "status-none" };
   }
   if (status.source === "keychain") {
-    return { label: "Saved in OS Keychain", toneClass: "status-ok" };
+    return { label: t.settings.provider.statusSavedKeychain, toneClass: "status-ok" };
   }
-  return { label: "Loaded from Env Var", toneClass: "status-env" };
+  return { label: t.settings.provider.statusUsingEnv, toneClass: "status-env" };
 }
 
 function formatMb(bytes: number): string {
@@ -179,6 +186,15 @@ export function SettingsWindow() {
   const [activeTab, setActiveTab] = useState<SettingsTab>(getInitialSettingsTab);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const lastSavedSettingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
+  const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
+  settingsRef.current = settings;
+
+  const uiLocale = resolveUiLocale(settings.uiLanguage);
+  const t = getUiStrings(settings.uiLanguage);
+
+  useEffect(() => {
+    document.documentElement.lang = uiLocale;
+  }, [uiLocale]);
 
   const [keyStatus, setKeyStatus] = useState<KeyStatus | null>(null);
   const [apiKeyInput, setApiKeyInput] = useState("");
@@ -310,12 +326,22 @@ export function SettingsWindow() {
         return next;
       });
       if (progress.status === "completed") {
-        setStatusMessage(`Offline pack "${progress.packId}" downloaded.`);
+        setStatusMessage(
+          formatUiString(
+            getUiStrings(settingsRef.current.uiLanguage).settings.offline
+              .packDownloadedNotice,
+            { id: progress.packId }
+          )
+        );
         void refreshOfflinePacks();
       } else if (progress.status === "error") {
         setErrorMessage(
           progress.errorMessage ??
-            `Failed to download offline pack "${progress.packId}".`
+            formatUiString(
+              getUiStrings(settingsRef.current.uiLanguage).settings.offline
+                .packDownloadError,
+              { id: progress.packId }
+            )
         );
       }
     }).then((fn) => {
@@ -374,7 +400,10 @@ export function SettingsWindow() {
       const saved = await saveSettings(settings);
       setSettings(saved);
       lastSavedSettingsRef.current = saved;
-      setStatusMessage("Provider settings saved.");
+      setStatusMessage(
+        getUiStrings(settingsRef.current.uiLanguage).settings.provider
+          .savedNotice
+      );
     } catch (err) {
       setErrorMessage(parseIpcError(err).message);
     } finally {
@@ -385,7 +414,7 @@ export function SettingsWindow() {
   const handleSaveApiKey = async () => {
     const trimmed = apiKeyInput.trim();
     if (!trimmed) {
-      setErrorMessage("Please enter an API key before saving.");
+      setErrorMessage(t.settings.provider.keyEmptyError);
       return;
     }
     setErrorMessage(null);
@@ -395,7 +424,10 @@ export function SettingsWindow() {
       const status = await setApiKey(settings.activeProvider, trimmed);
       setKeyStatus(status);
       setApiKeyInput("");
-      setStatusMessage("API key saved securely to OS Keychain.");
+      setStatusMessage(
+        getUiStrings(settingsRef.current.uiLanguage).settings.provider
+          .keySavedNotice
+      );
     } catch (err) {
       setErrorMessage(parseIpcError(err).message);
     } finally {
@@ -410,7 +442,10 @@ export function SettingsWindow() {
     try {
       const status = await deleteApiKey(settings.activeProvider);
       setKeyStatus(status);
-      setStatusMessage("API key removed from OS Keychain.");
+      setStatusMessage(
+        getUiStrings(settingsRef.current.uiLanguage).settings.provider
+          .keyRemovedNotice
+      );
     } catch (err) {
       setErrorMessage(parseIpcError(err).message);
     } finally {
@@ -434,7 +469,8 @@ export function SettingsWindow() {
         const downloaded = packs.filter((p) => p.downloaded);
         if (downloaded.length === 0) {
           setErrorMessage(
-            "No offline language packs downloaded yet. Open the Offline Languages tab to download one."
+            getUiStrings(settingsRef.current.uiLanguage).settings.provider
+              .offlineNoPackError
           );
           return;
         }
@@ -454,14 +490,30 @@ export function SettingsWindow() {
           false
         );
         setTestResult(
-          `Connected (Offline · ${result.model}) in ${result.latencyMs} ms`
+          formatUiString(
+            getUiStrings(settingsRef.current.uiLanguage).settings.provider
+              .connectedNotice,
+            {
+              provider: "Offline",
+              model: result.model ?? "onnx",
+              ms: result.latencyMs,
+            }
+          )
         );
         return;
       }
 
       const result = await testProviderConnection(saved.activeProvider);
       setTestResult(
-        `Connected (${result.provider} · ${result.model}) in ${result.latencyMs} ms`
+        formatUiString(
+          getUiStrings(settingsRef.current.uiLanguage).settings.provider
+            .connectedNotice,
+          {
+            provider: result.provider,
+            model: result.model,
+            ms: result.latencyMs,
+          }
+        )
       );
     } catch (err) {
       setErrorMessage(parseIpcError(err).message);
@@ -599,7 +651,13 @@ export function SettingsWindow() {
       const saved = await saveSettings(settings);
       setSettings(saved);
       lastSavedSettingsRef.current = saved;
-      setStatusMessage("Shortcuts and behavior preferences saved.");
+      setStatusMessage(
+        formatUiString(
+          getUiStrings(settingsRef.current.uiLanguage).settings.shortcuts
+            .savedNotice,
+          {}
+        )
+      );
     } catch (err) {
       const parsed = parseIpcError(err);
       setSettings((prev) => ({
@@ -627,8 +685,10 @@ export function SettingsWindow() {
       }
       setStatusMessage(
         enabled
-          ? "Local translation history enabled."
-          : "Local translation history disabled."
+          ? getUiStrings(settingsRef.current.uiLanguage).settings.history
+              .enabledNotice
+          : getUiStrings(settingsRef.current.uiLanguage).settings.history
+              .disabledNotice
       );
     } catch (err) {
       setSettings((prev) => ({ ...prev, historyEnabled: !enabled }));
@@ -642,7 +702,10 @@ export function SettingsWindow() {
     try {
       await clearHistory();
       setHistoryItems([]);
-      setStatusMessage("Local translation history cleared.");
+      setStatusMessage(
+        getUiStrings(settingsRef.current.uiLanguage).settings.history
+          .clearedNotice
+      );
     } catch (err) {
       setErrorMessage(parseIpcError(err).message);
     }
@@ -674,8 +737,10 @@ export function SettingsWindow() {
       lastSavedSettingsRef.current = saved;
       setStatusMessage(
         enabled
-          ? "Automatic offline fallback enabled."
-          : "Automatic offline fallback disabled."
+          ? getUiStrings(settingsRef.current.uiLanguage).settings.offline
+              .fallbackEnabledNotice
+          : getUiStrings(settingsRef.current.uiLanguage).settings.offline
+              .fallbackDisabledNotice
       );
     } catch (err) {
       setSettings((prev) => ({ ...prev, offlineFallbackEnabled: !enabled }));
@@ -719,7 +784,13 @@ export function SettingsWindow() {
       await deleteOfflinePack(packId);
       clearOfflinePipelineCache();
       await refreshOfflinePacks();
-      setStatusMessage(`Deleted offline pack "${packId}".`);
+      setStatusMessage(
+        formatUiString(
+          getUiStrings(settingsRef.current.uiLanguage).settings.offline
+            .packDeletedNotice,
+          { id: packId }
+        )
+      );
     } catch (err) {
       setErrorMessage(parseIpcError(err).message);
     } finally {
@@ -749,7 +820,28 @@ export function SettingsWindow() {
     );
   }, [offlineFilter]);
 
-  const keyBadge = getKeyStatusBadge(keyStatus, settings.activeProvider);
+  const handleUiLanguageChange = async (nextUiLanguage: UiLanguage) => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    const previousUiLanguage = settingsRef.current.uiLanguage;
+    const updated: AppSettings = {
+      ...settingsRef.current,
+      uiLanguage: nextUiLanguage,
+    };
+    settingsRef.current = updated;
+    setSettings(updated);
+    try {
+      const saved = await saveSettings(updated);
+      settingsRef.current = saved;
+      setSettings(saved);
+      lastSavedSettingsRef.current = saved;
+    } catch (err) {
+      setSettings((prev) => ({ ...prev, uiLanguage: previousUiLanguage }));
+      setErrorMessage(parseIpcError(err).message);
+    }
+  };
+
+  const keyBadge = getKeyStatusBadge(keyStatus, settings.activeProvider, t);
   const isBuiltinNoKeyProvider =
     settings.activeProvider === "GoogleFree" ||
     settings.activeProvider === "Offline";
@@ -763,7 +855,7 @@ export function SettingsWindow() {
           </span>
           <div>
             <h1 className="settings-title">QuickTranslate</h1>
-            <p className="settings-subtitle">Desktop Preferences</p>
+            <p className="settings-subtitle">{t.settings.sidebar.subtitle}</p>
           </div>
         </div>
 
@@ -775,7 +867,7 @@ export function SettingsWindow() {
             className={`settings-tab ${activeTab === "provider" ? "is-active" : ""}`}
             onClick={() => handleTabChange("provider")}
           >
-            Provider &amp; API Keys
+            {t.settings.sidebar.tabs.provider}
           </button>
           <button
             type="button"
@@ -784,7 +876,7 @@ export function SettingsWindow() {
             className={`settings-tab ${activeTab === "shortcuts" ? "is-active" : ""}`}
             onClick={() => handleTabChange("shortcuts")}
           >
-            Shortcuts &amp; Behavior
+            {t.settings.sidebar.tabs.shortcuts}
           </button>
           <button
             type="button"
@@ -793,7 +885,7 @@ export function SettingsWindow() {
             className={`settings-tab ${activeTab === "offline" ? "is-active" : ""}`}
             onClick={() => handleTabChange("offline")}
           >
-            Offline Languages
+            {t.settings.sidebar.tabs.offline}
           </button>
           <button
             type="button"
@@ -802,7 +894,7 @@ export function SettingsWindow() {
             className={`settings-tab ${activeTab === "history" ? "is-active" : ""}`}
             onClick={() => handleTabChange("history")}
           >
-            History (Opt-in)
+            {t.settings.sidebar.tabs.history}
           </button>
           <button
             type="button"
@@ -811,9 +903,31 @@ export function SettingsWindow() {
             className={`settings-tab ${activeTab === "permissions" ? "is-active" : ""}`}
             onClick={() => handleTabChange("permissions")}
           >
-            Permissions
+            {t.settings.sidebar.tabs.permissions}
           </button>
         </nav>
+
+        <div className="settings-ui-lang-box">
+          <label className="settings-ui-lang-label" htmlFor="ui-language-select">
+            <span aria-hidden="true">🌐</span>{" "}
+            <span>{t.settings.sidebar.uiLanguage}</span>
+          </label>
+          <select
+            id="ui-language-select"
+            aria-label="UI language"
+            className="settings-ui-lang-select"
+            value={settings.uiLanguage}
+            onChange={(e) => {
+              void handleUiLanguageChange(e.target.value as UiLanguage);
+            }}
+          >
+            {UI_LANGUAGE_OPTIONS.map((opt) => (
+              <option key={opt.code} value={opt.code}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
       </aside>
 
       <main className="settings-content">
@@ -830,11 +944,8 @@ export function SettingsWindow() {
 
         {activeTab === "provider" && (
           <section className="settings-section" aria-label="Provider & API Keys">
-            <h2 className="section-heading">Translation Provider</h2>
-            <p className="section-desc">
-              Choose built-in free Google Translate (no key needed) or
-              tone-aware AI providers (Google Gemini / OpenAI-compatible).
-            </p>
+            <h2 className="section-heading">{t.settings.provider.heading}</h2>
+            <p className="section-desc">{t.settings.provider.desc}</p>
 
             <div className="provider-cards provider-cards-3" role="radiogroup" aria-label="Active provider">
               <button
@@ -845,10 +956,10 @@ export function SettingsWindow() {
                 onClick={() => handleProviderSelect("GoogleFree")}
               >
                 <span className="provider-card-title">
-                  {PROVIDER_LABELS.GoogleFree}
+                  {t.settings.provider.cards.GoogleFree.title}
                 </span>
                 <span className="provider-card-sub">
-                  Nhanh, miễn phí, không cần API Key
+                  {t.settings.provider.cards.GoogleFree.sub}
                 </span>
               </button>
 
@@ -860,10 +971,10 @@ export function SettingsWindow() {
                 onClick={() => handleProviderSelect("Gemini")}
               >
                 <span className="provider-card-title">
-                  {PROVIDER_LABELS.Gemini}
+                  {t.settings.provider.cards.Gemini.title}
                 </span>
                 <span className="provider-card-sub">
-                  Fast REST API · gemini-2.5-flash
+                  {t.settings.provider.cards.Gemini.sub}
                 </span>
               </button>
 
@@ -875,10 +986,10 @@ export function SettingsWindow() {
                 onClick={() => handleProviderSelect("OpenAiCompat")}
               >
                 <span className="provider-card-title">
-                  {PROVIDER_LABELS.OpenAiCompat}
+                  {t.settings.provider.cards.OpenAiCompat.title}
                 </span>
                 <span className="provider-card-sub">
-                  Cloud, Corporate Gateway, or Local Ollama
+                  {t.settings.provider.cards.OpenAiCompat.sub}
                 </span>
               </button>
 
@@ -890,37 +1001,35 @@ export function SettingsWindow() {
                 onClick={() => handleProviderSelect("Offline")}
               >
                 <span className="provider-card-title">
-                  {PROVIDER_LABELS.Offline}
+                  {t.settings.provider.cards.Offline.title}
                 </span>
                 <span className="provider-card-sub">
-                  100% Local ONNX · Works without Internet
+                  {t.settings.provider.cards.Offline.sub}
                 </span>
               </button>
             </div>
 
             {settings.activeProvider === "GoogleFree" ? (
               <div className="provider-builtin-note">
-                Dịch trực tiếp qua Google Translate miễn phí — không cần nhập API
-                Key. Bấm <strong>Test Connection</strong> để kiểm tra kết nối ngay.
+                {t.settings.provider.googleFreeNote}
               </div>
             ) : settings.activeProvider === "Offline" ? (
               <div className="provider-builtin-note offline-provider-note">
-                <span>
-                  Dịch hoàn toàn Offline trên máy bằng mô hình neural Opus-MT
-                  (ONNX). Không gửi dữ liệu ra ngoài.
-                </span>
+                <span>{t.settings.provider.offlineNote}</span>
                 <button
                   type="button"
                   className="btn-secondary btn-sm"
                   onClick={() => handleTabChange("offline")}
                 >
-                  Manage Offline Language Packs
+                  {t.settings.provider.manageOfflinePacks}
                 </button>
               </div>
             ) : settings.activeProvider === "Gemini" ? (
               <div className="form-grid">
                 <label className="form-field">
-                  <span className="field-label">Gemini Model</span>
+                  <span className="field-label">
+                    {t.settings.provider.geminiModelLabel}
+                  </span>
                   <input
                     type="text"
                     aria-label="Gemini model"
@@ -939,7 +1048,9 @@ export function SettingsWindow() {
             ) : (
               <div className="form-grid">
                 <label className="form-field">
-                  <span className="field-label">Base URL</span>
+                  <span className="field-label">
+                    {t.settings.provider.baseUrlLabel}
+                  </span>
                   <input
                     type="url"
                     aria-label="OpenAI-compatible base URL"
@@ -957,15 +1068,14 @@ export function SettingsWindow() {
                     placeholder="https://api.openai.com/v1"
                   />
                   <span className="field-hint">
-                    HTTPS is required for remote hosts.{" "}
-                    <code>http://localhost</code> /{" "}
-                    <code>http://127.0.0.1</code> is supported for local Ollama
-                    or LM Studio.
+                    {t.settings.provider.baseUrlHint}
                   </span>
                 </label>
 
                 <label className="form-field">
-                  <span className="field-label">Model</span>
+                  <span className="field-label">
+                    {t.settings.provider.modelLabel}
+                  </span>
                   <input
                     type="text"
                     aria-label="OpenAI-compatible model"
@@ -995,7 +1105,7 @@ export function SettingsWindow() {
                   void handleSaveProviderSettings();
                 }}
               >
-                Save Provider Settings
+                {t.settings.provider.saveBtn}
               </button>
               <button
                 type="button"
@@ -1005,7 +1115,9 @@ export function SettingsWindow() {
                   void handleTestConnection();
                 }}
               >
-                {isTesting ? "Testing..." : "Test Connection"}
+                {isTesting
+                  ? t.settings.provider.testingBtn
+                  : t.settings.provider.testBtn}
               </button>
             </div>
 
@@ -1019,11 +1131,13 @@ export function SettingsWindow() {
 
             <div className="keychain-header">
               <div>
-                <h3 className="subsection-heading">API Key</h3>
+                <h3 className="subsection-heading">
+                  {t.settings.provider.apiKeyHeading}
+                </h3>
                 <p className="field-hint">
                   {isBuiltinNoKeyProvider
-                    ? "This built-in provider works out of the box without any API key."
-                    : "Stored securely in your OS Keychain. Raw keys are never sent back to the UI or written to settings.json."}
+                    ? t.settings.provider.apiKeyBuiltinHint
+                    : t.settings.provider.apiKeyKeychainHint}
                 </p>
               </div>
               <span className={`status-pill ${keyBadge.toneClass}`}>
@@ -1039,7 +1153,7 @@ export function SettingsWindow() {
                   className="text-input"
                   value={apiKeyInput}
                   onChange={(e) => setApiKeyInput(e.target.value)}
-                  placeholder="Enter API key..."
+                  placeholder={t.settings.provider.apiKeyPlaceholder}
                   autoComplete="off"
                 />
                 <button
@@ -1050,7 +1164,7 @@ export function SettingsWindow() {
                     void handleSaveApiKey();
                   }}
                 >
-                  Save Key
+                  {t.settings.provider.saveKeyBtn}
                 </button>
                 <button
                   type="button"
@@ -1060,7 +1174,7 @@ export function SettingsWindow() {
                     void handleDeleteApiKey();
                   }}
                 >
-                  Remove Key
+                  {t.settings.provider.removeKeyBtn}
                 </button>
               </div>
             )}
@@ -1069,24 +1183,17 @@ export function SettingsWindow() {
 
         {activeTab === "shortcuts" && (
           <section className="settings-section" aria-label="Shortcuts & Behavior">
-            <h2 className="section-heading">Shortcuts &amp; Behavior</h2>
-            <p className="section-desc">
-              Customize your global trigger shortcut, default translation pair,
-              live preview timing, and OS login startup.
-            </p>
+            <h2 className="section-heading">{t.settings.shortcuts.heading}</h2>
+            <p className="section-desc">{t.settings.shortcuts.desc}</p>
 
             <div className="form-grid">
               <label className="toggle-row toggle-row-highlight">
                 <div>
                   <span className="field-label">
-                    Chế độ hoạt động (ON / OFF Input Mode)
+                    {t.settings.shortcuts.inputModeLabel}
                   </span>
                   <span className="field-hint">
-                    <strong>ON:</strong> Tự bắt ký tự khi gõ vào bất kỳ input
-                    field nào, hiện Box Dịch và bấm <code>Enter</code> để tự
-                    điền kết quả.{" "}
-                    <strong>OFF:</strong> Không tự bắt bàn phím; thao tác trực
-                    tiếp trên cửa sổ QuickTranslate và Copy vào ô cần nhập.
+                    {t.settings.shortcuts.inputModeDesc}
                   </span>
                 </div>
                 <input
@@ -1104,7 +1211,7 @@ export function SettingsWindow() {
 
               <div className="form-field">
                 <span className="field-label">
-                  Toggle ON/OFF Shortcut (Bật/Tắt nhanh Bộ gõ)
+                  {t.settings.shortcuts.toggleShortcutLabel}
                 </span>
                 <div className="hotkey-row">
                   <input
@@ -1130,7 +1237,9 @@ export function SettingsWindow() {
                     onBlur={() => setIsRecordingToggleHotkey(false)}
                     onKeyDown={handleToggleHotkeyKeyDown}
                   >
-                    {isRecordingToggleHotkey ? "Stop" : "Record Shortcut"}
+                    {isRecordingToggleHotkey
+                      ? t.settings.shortcuts.stopRecordingBtn
+                      : t.settings.shortcuts.recordShortcutBtn}
                   </button>
                   <button
                     type="button"
@@ -1142,7 +1251,7 @@ export function SettingsWindow() {
                       }))
                     }
                   >
-                    Reset
+                    {t.common.reset}
                   </button>
                   <button
                     type="button"
@@ -1152,11 +1261,13 @@ export function SettingsWindow() {
                       void handleSaveBehaviorSettings();
                     }}
                   >
-                    Save Shortcut
+                    {t.settings.shortcuts.saveShortcutBtn}
                   </button>
                 </div>
                 <div className="preset-row" aria-label="Toggle shortcut presets">
-                  <span className="field-hint">Quick presets:</span>
+                  <span className="field-hint">
+                    {t.settings.shortcuts.quickPresetsLabel}
+                  </span>
                   {TOGGLE_MODE_PRESETS.map((preset) => (
                     <button
                       key={preset}
@@ -1180,14 +1291,14 @@ export function SettingsWindow() {
                   ))}
                 </div>
                 <span className="field-hint">
-                  Press from anywhere (e.g. Command + ; or Command + E) to
-                  switch between ON (Auto-Insert) and OFF (Manual Copy) without
-                  leaving your chat app.
+                  {t.settings.shortcuts.toggleShortcutHint}
                 </span>
               </div>
 
               <div className="form-field">
-                <span className="field-label">Global Hotkey</span>
+                <span className="field-label">
+                  {t.settings.shortcuts.globalHotkeyLabel}
+                </span>
                 <div className="hotkey-row">
                   <input
                     type="text"
@@ -1207,8 +1318,8 @@ export function SettingsWindow() {
                     onKeyDown={handleHotkeyKeyDown}
                   >
                     {isRecordingHotkey
-                      ? "Press keys... (Esc cancels)"
-                      : "Record Hotkey"}
+                      ? t.settings.shortcuts.pressKeysCancelHint
+                      : t.settings.shortcuts.recordHotkeyBtn}
                   </button>
                   <button
                     type="button"
@@ -1220,19 +1331,18 @@ export function SettingsWindow() {
                       }))
                     }
                   >
-                    Reset
+                    {t.common.reset}
                   </button>
                 </div>
                 <span className="field-hint">
-                  Use <code>CommandOrControl</code> for cross-platform{" "}
-                  <kbd>Ctrl</kbd> (Windows) / <kbd>Cmd</kbd> (macOS).
+                  {t.settings.shortcuts.globalHotkeyHint}
                 </span>
               </div>
 
               <div className="two-col-grid">
                 <div className="form-field">
                   <span className="field-label">
-                    Chat Input Language (Ngôn ngữ gõ Chat)
+                    {t.settings.shortcuts.chatInputLangLabel}
                   </span>
                   <button
                     type="button"
@@ -1243,7 +1353,7 @@ export function SettingsWindow() {
                     <span>
                       {normalizeLanguageCode(settings.sourceLang, true) ===
                       "auto"
-                        ? "Auto Detect"
+                        ? t.common.autoDetect
                         : getLanguageOption(settings.sourceLang).name}
                     </span>
                     <span aria-hidden="true">▾</span>
@@ -1252,7 +1362,7 @@ export function SettingsWindow() {
 
                 <div className="form-field">
                   <span className="field-label">
-                    Chat Output Language (Ngôn ngữ đích Chat)
+                    {t.settings.shortcuts.chatOutputLangLabel}
                   </span>
                   <button
                     type="button"
@@ -1280,6 +1390,7 @@ export function SettingsWindow() {
                     settings.recentLanguages ?? DEFAULT_SETTINGS.recentLanguages
                   }
                   variant="modal"
+                  uiLanguage={settings.uiLanguage}
                   onSelect={handleSettingsLangSelect}
                   onClose={() => setSettingsLangPicker(null)}
                 />
@@ -1287,16 +1398,15 @@ export function SettingsWindow() {
 
               <div className="selection-settings-card">
                 <h3 className="subsection-heading">
-                  Dịch Đọc khi bôi đen bằng chuột (Độc lập với Dịch Chat)
+                  {t.settings.shortcuts.selectionCardHeading}
                 </h3>
                 <label className="toggle-row">
                   <div>
                     <span className="field-label">
-                      Enable Mouse Selection Tooltip
+                      {t.settings.shortcuts.selectionToggleLabel}
                     </span>
                     <span className="field-hint">
-                      Bôi đen từ đơn để tra từ điển (IPA, phát âm, từ loại, cách
-                      dùng, ví dụ) hoặc bôi đen cả câu/đoạn để xem ý nghĩa.
+                      {t.settings.shortcuts.selectionToggleDesc}
                     </span>
                   </div>
                   <input
@@ -1311,7 +1421,7 @@ export function SettingsWindow() {
 
                 <div className="form-field">
                   <span className="field-label">
-                    Reading Language (Ngôn ngữ đọc hiểu khi bôi đen)
+                    {t.settings.shortcuts.selectionTargetLabel}
                   </span>
                   <button
                     type="button"
@@ -1325,17 +1435,17 @@ export function SettingsWindow() {
                     <span aria-hidden="true">▾</span>
                   </button>
                   <span className="field-hint">
-                    <strong>Đầu vào:</strong> Tự động nhận diện (<code>Auto</code>)
-                    mọi ngoại ngữ bạn bôi đen → <strong>Đầu ra:</strong> Dịch về
-                    ngôn ngữ mẹ đẻ để đọc hiểu (mặc định{" "}
-                    <code>Vietnamese</code>), tách biệt hoàn toàn với ngôn ngữ
-                    Dịch Chat ở trên.
+                    {formatUiString(t.settings.shortcuts.selectionTargetHint, {
+                      typingTarget: getLanguageOption(settings.targetLang).name,
+                    })}
                   </span>
                 </div>
               </div>
 
               <label className="form-field">
-                <span className="field-label">Default Tone</span>
+                <span className="field-label">
+                  {t.settings.shortcuts.defaultToneLabel}
+                </span>
                 <select
                   aria-label="Default tone"
                   className="text-input"
@@ -1349,7 +1459,7 @@ export function SettingsWindow() {
                 >
                   {TONES.map((tone) => (
                     <option key={tone} value={tone}>
-                      {TONE_LABELS[tone]}
+                      {t.common.tones[tone]}
                     </option>
                   ))}
                 </select>
@@ -1357,9 +1467,11 @@ export function SettingsWindow() {
 
               <label className="toggle-row">
                 <div>
-                  <span className="field-label">Enable Live Preview</span>
+                  <span className="field-label">
+                    {t.settings.shortcuts.livePreviewLabel}
+                  </span>
                   <span className="field-hint">
-                    Automatically preview translations while you pause typing.
+                    {t.settings.shortcuts.livePreviewDesc}
                   </span>
                 </div>
                 <input
@@ -1377,7 +1489,9 @@ export function SettingsWindow() {
 
               <label className="form-field">
                 <div className="range-header">
-                  <span className="field-label">Live Preview Debounce</span>
+                  <span className="field-label">
+                    {t.settings.shortcuts.livePreviewDebounceLabel}
+                  </span>
                   <span className="range-value">
                     {settings.livePreviewDebounceMs} ms
                   </span>
@@ -1401,9 +1515,11 @@ export function SettingsWindow() {
 
               <label className="toggle-row">
                 <div>
-                  <span className="field-label">Launch at Login</span>
+                  <span className="field-label">
+                    {t.settings.shortcuts.launchAtLoginLabel}
+                  </span>
                   <span className="field-hint">
-                    Start QuickTranslate silently in your system tray / menu bar.
+                    {t.settings.shortcuts.launchAtLoginDesc}
                   </span>
                 </div>
                 <input
@@ -1429,7 +1545,7 @@ export function SettingsWindow() {
                   void handleSaveBehaviorSettings();
                 }}
               >
-                Save Preferences
+                {t.settings.shortcuts.savePreferencesBtn}
               </button>
             </div>
           </section>
@@ -1439,24 +1555,18 @@ export function SettingsWindow() {
           <section className="settings-section" aria-label="Offline Languages">
             <div className="section-header-row">
               <div>
-                <h2 className="section-heading">Offline Language Packs</h2>
-                <p className="section-desc">
-                  Download neural translation packs (~200 MB each) to translate
-                  100% locally without Internet access.
-                </p>
+                <h2 className="section-heading">{t.settings.offline.heading}</h2>
+                <p className="section-desc">{t.settings.offline.desc}</p>
               </div>
             </div>
 
             <label className="toggle-row toggle-row-highlight">
               <div>
                 <span className="field-label">
-                  Automatic Offline Fallback (Tự động chuyển sang Offline khi mất
-                  mạng)
+                  {t.settings.offline.fallbackLabel}
                 </span>
                 <span className="field-hint">
-                  QuickTranslate uses fast online translation when connected and
-                  automatically falls back to downloaded offline neural packs
-                  whenever Wi-Fi/network is unavailable.
+                  {t.settings.offline.fallbackDesc}
                 </span>
               </div>
               <input
@@ -1472,16 +1582,15 @@ export function SettingsWindow() {
             <div className="offline-hub-card">
               <div className="offline-hub-info">
                 <span className="offline-pack-title">
-                  English (Hub Language)
+                  {t.settings.offline.englishHubTitle}
                 </span>
                 <span className="field-hint">
-                  Downloading any pack enables bidirectional translation with
-                  English AND offline pivot translation between any two
-                  downloaded languages (e.g. Vietnamese ↔ Japanese, Vietnamese ↔
-                  Portuguese).
+                  {t.settings.offline.englishHubDesc}
                 </span>
               </div>
-              <span className="status-pill status-ok">Built-in Ready</span>
+              <span className="status-pill status-ok">
+                {t.settings.offline.builtInReady}
+              </span>
             </div>
 
             <div className="form-field">
@@ -1489,7 +1598,7 @@ export function SettingsWindow() {
                 type="text"
                 aria-label="Filter offline packs"
                 className="text-input"
-                placeholder="Filter offline packs (e.g. Vietnamese, Japanese, pt, zh)..."
+                placeholder={t.settings.offline.filterPlaceholder}
                 value={offlineFilter}
                 onChange={(e) => setOfflineFilter(e.target.value)}
               />
@@ -1519,7 +1628,7 @@ export function SettingsWindow() {
                         </span>
                         {pack.popular && (
                           <span className="offline-popular-badge">
-                            ★ Popular
+                            {t.settings.offline.popularBadge}
                           </span>
                         )}
                         <span className="offline-pack-codes">
@@ -1562,12 +1671,12 @@ export function SettingsWindow() {
                             void handleCancelPackDownload(pack.id);
                           }}
                         >
-                          Cancel
+                          {t.common.cancel}
                         </button>
                       ) : isDownloaded ? (
                         <>
                           <span className="status-pill status-ok">
-                            Downloaded ✓
+                            {t.settings.offline.downloadedBadge}
                           </span>
                           <button
                             type="button"
@@ -1577,7 +1686,7 @@ export function SettingsWindow() {
                               void handleDeletePack(pack.id);
                             }}
                           >
-                            Delete
+                            {t.settings.offline.deleteBtn}
                           </button>
                         </>
                       ) : (
@@ -1589,7 +1698,7 @@ export function SettingsWindow() {
                             void handleDownloadPack(pack.id);
                           }}
                         >
-                          Download
+                          {t.settings.offline.downloadBtn}
                         </button>
                       )}
                     </div>
@@ -1604,11 +1713,8 @@ export function SettingsWindow() {
           <section className="settings-section" aria-label="History (Opt-in)">
             <div className="section-header-row">
               <div>
-                <h2 className="section-heading">Local History (Opt-in)</h2>
-                <p className="section-desc">
-                  Disabled by default. When enabled, up to 20 recent translations
-                  are stored locally on this device only.
-                </p>
+                <h2 className="section-heading">{t.settings.history.heading}</h2>
+                <p className="section-desc">{t.settings.history.desc}</p>
               </div>
               <button
                 type="button"
@@ -1617,17 +1723,17 @@ export function SettingsWindow() {
                   void handleClearHistory();
                 }}
               >
-                Clear History
+                {t.settings.history.clearBtn}
               </button>
             </div>
 
             <label className="toggle-row">
               <div>
                 <span className="field-label">
-                  Save last 20 translations locally
+                  {t.settings.history.optInLabel}
                 </span>
                 <span className="field-hint">
-                  Turning this off immediately stops recording new translations.
+                  {t.settings.history.optInDesc}
                 </span>
               </div>
               <input
@@ -1641,15 +1747,9 @@ export function SettingsWindow() {
             </label>
 
             {!settings.historyEnabled ? (
-              <div className="empty-state">
-                Local translation history is currently OFF. Enable the toggle
-                above if you want to keep your last 20 committed translations.
-              </div>
+              <div className="empty-state">{t.settings.history.offEmpty}</div>
             ) : historyItems.length === 0 ? (
-              <div className="empty-state">
-                No translations recorded yet. Press your global hotkey and
-                commit a translation with Enter to see it here.
-              </div>
+              <div className="empty-state">{t.settings.history.onEmpty}</div>
             ) : (
               <ul className="history-list">
                 {historyItems.map((item) => (
@@ -1658,10 +1758,10 @@ export function SettingsWindow() {
                       <span className="history-pair">
                         {(normalizeLanguageCode(item.sourceLang, true) ===
                         "auto"
-                          ? "Auto Detect"
+                          ? t.common.autoDetect
                           : getLanguageOption(item.sourceLang).name)}{" "}
                         → {getLanguageOption(item.targetLang).name} ·{" "}
-                        {item.tone}
+                        {t.common.tones[item.tone] ?? item.tone}
                       </span>
                       <span className="history-time">
                         {new Date(item.timestampMs).toLocaleString()}
@@ -1683,8 +1783,8 @@ export function SettingsWindow() {
                           }}
                         >
                           {copiedHistoryKey === `${item.id}:source`
-                            ? "Copied"
-                            : "Copy Source"}
+                            ? t.common.copied
+                            : t.settings.history.copySourceBtn}
                         </button>
                         <button
                           type="button"
@@ -1698,8 +1798,8 @@ export function SettingsWindow() {
                           }}
                         >
                           {copiedHistoryKey === `${item.id}:target`
-                            ? "Copied"
-                            : "Copy Translation"}
+                            ? t.common.copied
+                            : t.settings.history.copyTranslationBtn}
                         </button>
                       </div>
                     </div>
@@ -1714,11 +1814,10 @@ export function SettingsWindow() {
           <section className="settings-section" aria-label="Permissions">
             <div className="section-header-row">
               <div>
-                <h2 className="section-heading">OS Permissions</h2>
-                <p className="section-desc">
-                  QuickTranslate restores focus and sends a paste keystroke (
-                  <kbd>Ctrl+V</kbd> / <kbd>Cmd+V</kbd>) when you press Enter.
-                </p>
+                <h2 className="section-heading">
+                  {t.settings.permissions.heading}
+                </h2>
+                <p className="section-desc">{t.settings.permissions.desc}</p>
               </div>
               {permissions && (
                 <span
@@ -1727,8 +1826,8 @@ export function SettingsWindow() {
                   }`}
                 >
                   {permissions.accessibilityGranted
-                    ? "Permission Granted"
-                    : "Permission Required"}
+                    ? t.settings.permissions.grantedBadge
+                    : t.settings.permissions.requiredBadge}
                 </span>
               )}
             </div>
@@ -1736,27 +1835,13 @@ export function SettingsWindow() {
             {permissions?.platform === "macos" && (
               <div className="permission-card">
                 <h3 className="subsection-heading">
-                  macOS Accessibility Permission
+                  {t.settings.permissions.macHeading}
                 </h3>
-                <p className="section-desc">
-                  macOS requires Accessibility permission so QuickTranslate can
-                  paste your translation into other apps via{" "}
-                  <code>Cmd+V</code>. Without it, translations stay safe in the
-                  Floating Bar with a 1-click Copy button.
-                </p>
+                <p className="section-desc">{t.settings.permissions.macDesc}</p>
                 <ol className="onboarding-steps">
-                  <li>
-                    Click <strong>Open macOS Accessibility Settings</strong>{" "}
-                    below.
-                  </li>
-                  <li>
-                    Find <strong>QuickTranslate</strong> under{" "}
-                    <em>Privacy &amp; Security → Accessibility</em> and enable
-                    the toggle.
-                  </li>
-                  <li>
-                    Return here and click <strong>Re-check Permission</strong>.
-                  </li>
+                  <li>{t.settings.permissions.macStep1}</li>
+                  <li>{t.settings.permissions.macStep2}</li>
+                  <li>{t.settings.permissions.macStep3}</li>
                 </ol>
                 <div className="button-row">
                   <button
@@ -1766,7 +1851,7 @@ export function SettingsWindow() {
                       void openAccessibilitySettings();
                     }}
                   >
-                    Open macOS Accessibility Settings
+                    {t.settings.permissions.openMacSettingsBtn}
                   </button>
                   <button
                     type="button"
@@ -1775,7 +1860,7 @@ export function SettingsWindow() {
                       void refreshPermissions();
                     }}
                   >
-                    Re-check Permission
+                    {t.settings.permissions.recheckBtn}
                   </button>
                 </div>
               </div>
@@ -1784,19 +1869,10 @@ export function SettingsWindow() {
             {permissions?.platform === "windows" && (
               <div className="permission-card">
                 <h3 className="subsection-heading">
-                  Windows Administrator (UIPI) Behavior
+                  {t.settings.permissions.winHeading}
                 </h3>
-                <p className="section-desc">
-                  Windows User Interface Privilege Isolation (UIPI) prevents a
-                  standard-user app from sending <code>Ctrl+V</code> keystrokes
-                  into an elevated Administrator window (such as an Admin
-                  Terminal or elevated IDE).
-                </p>
-                <p className="section-desc">
-                  When an elevated target window is detected, QuickTranslate
-                  automatically copies the translated text to your clipboard and
-                  shows a notice so you can press <code>Ctrl+V</code> manually.
-                </p>
+                <p className="section-desc">{t.settings.permissions.winDesc1}</p>
+                <p className="section-desc">{t.settings.permissions.winDesc2}</p>
                 <div className="button-row">
                   <button
                     type="button"
@@ -1805,7 +1881,7 @@ export function SettingsWindow() {
                       void refreshPermissions();
                     }}
                   >
-                    Re-check Permission
+                    {t.settings.permissions.recheckBtn}
                   </button>
                 </div>
               </div>
@@ -1815,9 +1891,12 @@ export function SettingsWindow() {
               permissions.platform !== "macos" &&
               permissions.platform !== "windows" && (
                 <div className="permission-card">
-                  <h3 className="subsection-heading">System Permissions</h3>
+                  <h3 className="subsection-heading">
+                    {t.settings.permissions.otherHeading}
+                  </h3>
                   <p className="section-desc">
-                    Platform: <strong>{permissions.platform}</strong>
+                    {t.settings.permissions.platformLabel}{" "}
+                    <strong>{permissions.platform}</strong>
                   </p>
                   <div className="button-row">
                     <button
@@ -1827,7 +1906,7 @@ export function SettingsWindow() {
                         void refreshPermissions();
                       }}
                     >
-                      Re-check Permission
+                      {t.settings.permissions.recheckBtn}
                     </button>
                   </div>
                 </div>

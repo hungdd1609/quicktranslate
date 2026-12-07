@@ -44,6 +44,9 @@ vi.mock("../../lib/offlineEngine", () => ({
 describe("SelectionTooltip", () => {
   let selectionTriggeredHandler: ((p: SelectionEventPayload) => void) | null =
     null;
+  let settingsChangedHandler:
+    | ((s: import("../../lib/types").AppSettings) => void)
+    | null = null;
 
   const dictResult: SelectionLookupResult = {
     mode: "dictionary",
@@ -78,6 +81,7 @@ describe("SelectionTooltip", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     selectionTriggeredHandler = null;
+    settingsChangedHandler = null;
 
     vi.mocked(ipc.getSettings).mockResolvedValue({ ...DEFAULT_SETTINGS });
     vi.mocked(ipc.saveSettings).mockImplementation(async (s) => s);
@@ -86,7 +90,10 @@ describe("SelectionTooltip", () => {
     vi.mocked(ipc.dismissSelectionTooltip).mockResolvedValue();
     vi.mocked(ipc.setSelectionTooltipSize).mockResolvedValue();
     vi.mocked(ipc.openSettingsWindow).mockResolvedValue();
-    vi.mocked(ipc.onSettingsChanged).mockResolvedValue(() => {});
+    vi.mocked(ipc.onSettingsChanged).mockImplementation(async (cb) => {
+      settingsChangedHandler = cb;
+      return () => {};
+    });
     vi.mocked(ipc.onOfflinePacksChanged).mockResolvedValue(() => {});
     vi.mocked(ipc.onOfflineDownloadProgress).mockResolvedValue(() => {});
     vi.mocked(ipc.onSelectionTriggered).mockImplementation(async (cb) => {
@@ -119,7 +126,7 @@ describe("SelectionTooltip", () => {
         });
       });
 
-      expect(screen.getByText("📖 Từ điển")).toBeInTheDocument();
+      expect(screen.getByText("📖 Dictionary")).toBeInTheDocument();
       expect(screen.getByText("EN → VI")).toBeInTheDocument();
       expect(screen.getByText("elaborate")).toBeInTheDocument();
       expect(screen.getByText("/ɪˈlæbəɹeɪt/")).toBeInTheDocument();
@@ -198,7 +205,7 @@ describe("SelectionTooltip", () => {
         screen.getByText("Hãy quay lại trao đổi vào sáng mai nhé.")
       ).toBeInTheDocument();
     });
-    expect(screen.getByText("💬 Dịch câu")).toBeInTheDocument();
+    expect(screen.getByText("💬 Sentence")).toBeInTheDocument();
 
     // Copy translation
     fireEvent.click(screen.getByLabelText("Copy translation"));
@@ -281,5 +288,35 @@ describe("SelectionTooltip", () => {
       expect(screen.getByText("Xin chào thế giới")).toBeInTheDocument();
     });
     expect(screen.getByText("⚡ Offline Fallback")).toBeInTheDocument();
+  });
+
+  it("v0.6.0: updates tooltip UI strings live when uiLanguage changes via qt://settings-changed", async () => {
+    vi.mocked(ipc.getLastSelectionEvent).mockResolvedValue({
+      text: "elaborate",
+      targetLang: "vi",
+      requestId: 501,
+    });
+
+    render(<SelectionTooltip />);
+    await waitFor(() => expect(ipc.onSettingsChanged).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(screen.getByText("📖 Dictionary")).toBeInTheDocument()
+    );
+    expect(screen.getByText("Meanings & Usage")).toBeInTheDocument();
+    expect(document.documentElement.lang).toBe("en");
+
+    act(() => {
+      settingsChangedHandler?.({ ...DEFAULT_SETTINGS, uiLanguage: "vi" });
+    });
+    expect(document.documentElement.lang).toBe("vi");
+    expect(screen.getByText("📖 Từ điển")).toBeInTheDocument();
+    expect(screen.getByText("Nghĩa & Cách dùng")).toBeInTheDocument();
+
+    act(() => {
+      settingsChangedHandler?.({ ...DEFAULT_SETTINGS, uiLanguage: "ja" });
+    });
+    expect(document.documentElement.lang).toBe("ja");
+    expect(screen.getByText("📖 辞書")).toBeInTheDocument();
+    expect(screen.getByText("意味と用法")).toBeInTheDocument();
   });
 });

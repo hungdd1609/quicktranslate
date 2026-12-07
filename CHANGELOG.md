@@ -2,6 +2,12 @@
 
 All notable changes to **QuickTranslate** are documented in this file.
 
+## [0.6.0] - 2026-12-07
+
+### Added
+- **10-Language UI Localization (`uiLanguage` — Default `English`, + `Auto (System)`):** Full native interface localization across `English (en)`, `Tiếng Việt (vi)`, `中文 (简体) (zh-CN)`, `日本語 (ja)`, `한국어 (ko)`, `Español (es)`, `Français (fr)`, `Português (pt)`, `Русский (ru)`, and `Bahasa Indonesia (id)` (`Settings` sidebar `🌐 UI Language` quick switcher + macOS Menu Bar / Windows System Tray `UI Language` submenu).
+- **Zero-Latency Live Switching:** Changing the UI language from either `Settings` or the OS Menu Bar updates all open windows (`Settings`, `Floating Bar`, `Selection Tooltip`) and the OS Tray menu items instantaneously without restarting the app.
+
 ## [0.5.0] - 2026-12-07
 
 ### Added

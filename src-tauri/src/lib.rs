@@ -2,6 +2,7 @@ pub mod clipboard_guard;
 pub mod commands;
 pub mod config;
 pub mod error;
+pub mod i18n;
 pub mod input_watcher;
 pub mod language_catalog;
 pub mod offline;

@@ -6,12 +6,13 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::AppError;
+use crate::i18n::normalize_ui_language;
 use crate::language_catalog::{
     default_recent_languages, normalize_recent_languages, normalize_source_lang,
     normalize_target_lang, AUTO_CODE,
 };
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 5;
+pub const CURRENT_SCHEMA_VERSION: u32 = 6;
 pub const MAX_HISTORY_ITEMS: usize = 20;
 pub const DEFAULT_MAX_INPUT_CHARS: usize = 5000;
 
@@ -103,10 +104,16 @@ fn default_selection_target_lang() -> String {
     "vi".to_string()
 }
 
+fn default_ui_language() -> String {
+    "en".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     pub schema_version: u32,
+    #[serde(default = "default_ui_language")]
+    pub ui_language: String,
     pub hotkey: String,
     #[serde(default = "default_toggle_mode_hotkey")]
     pub toggle_mode_hotkey: String,
@@ -138,6 +145,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             schema_version: CURRENT_SCHEMA_VERSION,
+            ui_language: default_ui_language(),
             hotkey: "CommandOrControl+Alt+T".to_string(),
             toggle_mode_hotkey: default_toggle_mode_hotkey(),
             auto_intercept_enabled: true,
@@ -225,6 +233,7 @@ impl AppSettings {
         if self.schema_version < CURRENT_SCHEMA_VERSION {
             self.schema_version = CURRENT_SCHEMA_VERSION;
         }
+        self.ui_language = normalize_ui_language(&self.ui_language);
         let trimmed_sel = self.selection_target_lang.trim();
         self.selection_target_lang =
             if trimmed_sel.is_empty() || trimmed_sel.eq_ignore_ascii_case("auto") {
@@ -532,7 +541,8 @@ mod tests {
         let loaded = repo.load().expect("load default settings");
 
         assert_eq!(loaded, AppSettings::default());
-        assert_eq!(loaded.schema_version, 5);
+        assert_eq!(loaded.schema_version, 6);
+        assert_eq!(loaded.ui_language, "en");
         assert!(loaded.auto_intercept_enabled);
         assert!(loaded.selection_translate_enabled);
         assert_eq!(loaded.selection_target_lang, "vi");
@@ -558,6 +568,7 @@ mod tests {
         let repo = SettingsRepository::new(path.clone());
 
         let updated = AppSettings {
+            ui_language: "vi".to_string(),
             hotkey: "CommandOrControl+Shift+Space".to_string(),
             toggle_mode_hotkey: "CommandOrControl+'".to_string(),
             auto_intercept_enabled: false,
@@ -589,13 +600,14 @@ mod tests {
             floating_bar_position: Some(WindowPosition { x: 120, y: 420 }),
             history_enabled: true,
             auto_start_enabled: true,
-            schema_version: 5,
+            schema_version: 6,
         };
 
         let saved = repo.save(&updated).expect("save settings");
         assert_eq!(saved, updated);
 
         let raw = fs::read_to_string(&path).expect("read json");
+        assert!(raw.contains("\"uiLanguage\""));
         assert!(raw.contains("\"autoInterceptEnabled\""));
         assert!(raw.contains("\"selectionTranslateEnabled\""));
         assert!(raw.contains("\"selectionTargetLang\""));
@@ -640,7 +652,8 @@ mod tests {
 
         let repo = SettingsRepository::new(settings_path);
         let migrated = repo.load().expect("load legacy settings");
-        assert_eq!(migrated.schema_version, 5);
+        assert_eq!(migrated.schema_version, 6);
+        assert_eq!(migrated.ui_language, "en");
         assert_eq!(migrated.source_lang, "vi");
         assert_eq!(migrated.target_lang, "tet");
         assert!(migrated.auto_intercept_enabled);
@@ -706,7 +719,8 @@ mod tests {
 
         let repo = SettingsRepository::new(settings_path);
         let migrated = repo.load().expect("load v4 settings");
-        assert_eq!(migrated.schema_version, 5);
+        assert_eq!(migrated.schema_version, 6);
+        assert_eq!(migrated.ui_language, "en");
         assert!(migrated.selection_translate_enabled);
         assert_eq!(migrated.selection_target_lang, "vi");
 
@@ -718,6 +732,56 @@ mod tests {
         let mut bad = migrated;
         bad.selection_target_lang = "xx-bad".to_string();
         assert_eq!(bad.validated().selection_target_lang, "vi");
+    }
+
+    #[test]
+    fn v5_settings_json_migrates_to_v6_and_normalizes_ui_language() {
+        let dir = tempdir().expect("tempdir");
+        let settings_path = dir.path().join("settings.json");
+
+        fs::write(
+            &settings_path,
+            r#"{
+              "schemaVersion": 5,
+              "hotkey": "CommandOrControl+Alt+T",
+              "toggleModeHotkey": "CommandOrControl+;",
+              "autoInterceptEnabled": true,
+              "selectionTranslateEnabled": true,
+              "selectionTargetLang": "vi",
+              "offlineFallbackEnabled": true,
+              "sourceLang": "vi",
+              "targetLang": "en",
+              "recentLanguages": ["vi", "en"],
+              "tone": "Neutral",
+              "livePreviewEnabled": true,
+              "livePreviewDebounceMs": 350,
+              "maxInputChars": 5000,
+              "activeProvider": "GoogleFree",
+              "gemini": { "model": "gemini-2.5-flash" },
+              "openaiCompat": { "baseUrl": "https://api.openai.com/v1", "model": "gpt-4o-mini" },
+              "floatingBarPosition": null,
+              "historyEnabled": false,
+              "autoStartEnabled": false
+            }"#,
+        )
+        .expect("write v5 settings");
+
+        let repo = SettingsRepository::new(settings_path);
+        let migrated = repo.load().expect("load v5 settings");
+        assert_eq!(migrated.schema_version, 6);
+        assert_eq!(migrated.ui_language, "en");
+
+        let mut upper = migrated.clone();
+        upper.ui_language = "VI".to_string();
+        assert_eq!(upper.validated().ui_language, "vi");
+
+        let mut auto_pref = migrated.clone();
+        auto_pref.ui_language = "AUTO".to_string();
+        assert_eq!(auto_pref.validated().ui_language, "auto");
+
+        let mut unknown = migrated;
+        unknown.ui_language = "unknown".to_string();
+        assert_eq!(unknown.validated().ui_language, "en");
     }
 
     fn make_history_item(idx: usize) -> HistoryItem {

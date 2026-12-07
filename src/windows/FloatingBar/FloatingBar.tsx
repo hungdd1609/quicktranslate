@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LanguagePicker } from "../../components/LanguagePicker";
+import { formatUiString, getUiStrings, resolveUiLocale } from "../../i18n";
 import { useImeSafeInput } from "../../hooks/useImeSafeInput";
 import {
   cancelSession,
@@ -34,10 +35,8 @@ import { resolveOfflineRoute } from "../../lib/offlineCatalog";
 import { translateOffline } from "../../lib/offlineEngine";
 import {
   DEFAULT_SETTINGS,
-  TONE_LABELS,
   type AppSettings,
   type IpcErrorPayload,
-  type ProviderKind,
   type SessionOpenedPayload,
   type SourceLanguage,
   type TargetLanguage,
@@ -47,13 +46,6 @@ import {
 } from "../../lib/types";
 
 const TONES: Tone[] = ["Neutral", "Formal", "Casual"];
-
-const COMPACT_PROVIDER_LABELS: Record<ProviderKind, string> = {
-  GoogleFree: "Google Dịch (Free)",
-  Gemini: "Gemini AI",
-  OpenAiCompat: "OpenAI",
-  Offline: "Offline Neural",
-};
 
 function makeTranslationKey(
   text: string,
@@ -100,6 +92,13 @@ export function FloatingBar() {
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+
+  const uiLocale = resolveUiLocale(settings.uiLanguage);
+  const t = getUiStrings(settings.uiLanguage);
+
+  useEffect(() => {
+    document.documentElement.lang = uiLocale;
+  }, [uiLocale]);
 
   const sourceTextRef = useRef(sourceText);
   sourceTextRef.current = sourceText;
@@ -460,7 +459,10 @@ export function FloatingBar() {
     if (currentCharCount > settings.maxInputChars) {
       setError({
         code: "INPUT_TOO_LONG",
-        message: `Input exceeds ${settings.maxInputChars} characters (${currentCharCount} / ${settings.maxInputChars}).`,
+        message: formatUiString(
+          getUiStrings(settings.uiLanguage).floatingBar.inputTooLong,
+          { current: currentCharCount, max: settings.maxInputChars }
+        ),
       });
       return;
     }
@@ -535,7 +537,7 @@ export function FloatingBar() {
         void setFloatingBarExpanded(false);
       } else if (outcome.copiedFallback) {
         setWarning(
-          "Translation copied to clipboard — press Ctrl+V / Cmd+V to paste."
+          getUiStrings(settings.uiLanguage).floatingBar.clipboardFallbackWarning
         );
       }
     } catch (err) {
@@ -564,7 +566,14 @@ export function FloatingBar() {
       if (nextCharCount > settingsRef.current.maxInputChars) {
         setError({
           code: "INPUT_TOO_LONG",
-          message: `Input exceeds ${settingsRef.current.maxInputChars} characters (${nextCharCount} / ${settingsRef.current.maxInputChars}).`,
+          message: formatUiString(
+            getUiStrings(settingsRef.current.uiLanguage).floatingBar
+              .inputTooLong,
+            {
+              current: nextCharCount,
+              max: settingsRef.current.maxInputChars,
+            }
+          ),
         });
       } else {
         setError(null);
@@ -816,7 +825,7 @@ export function FloatingBar() {
   const normalizedTarget = normalizeLanguageCode(settings.targetLang, false);
   const sourceDisplayName =
     normalizedSource === "auto"
-      ? "Auto Detect"
+      ? t.common.autoDetect
       : getLanguageOption(normalizedSource).name;
   const targetDisplayName = getLanguageOption(normalizedTarget).name;
 
@@ -829,7 +838,11 @@ export function FloatingBar() {
           onPointerDown={markUserDragStart}
           onMouseDown={markUserDragStart}
         >
-          <div className="fb-brand-drag" data-tauri-drag-region title="Drag bar">
+          <div
+            className="fb-brand-drag"
+            data-tauri-drag-region
+            title={t.floatingBar.dragTitle}
+          >
             <span className="fb-drag-dots" aria-hidden="true" data-tauri-drag-region>
               ⋮⋮
             </span>
@@ -840,19 +853,23 @@ export function FloatingBar() {
             className={`fb-mode-pill ${isAutoMode ? "is-on" : "is-off"}`}
             aria-label="Toggle auto input mode"
             aria-pressed={isAutoMode}
-            title={
+            title={formatUiString(
               isAutoMode
-                ? `Đang BẬT (${toggleModeShortcut}): Tự bắt ký tự khi gõ vào ô input & bấm Enter để tự điền`
-                : `Đang TẮT (${toggleModeShortcut}): Gõ trực tiếp trên QuickTranslate & Copy vào ô cần nhập`
-            }
+                ? t.floatingBar.modeOnTitle
+                : t.floatingBar.modeOffTitle,
+              { shortcut: toggleModeShortcut }
+            )}
             onClick={() => {
               void handleToggleAutoIntercept();
             }}
           >
             <span className="fb-mode-dot" aria-hidden="true" />
-            {isAutoMode
-              ? `ON • Tự điền (${toggleModeShortcut})`
-              : `OFF • Copy thủ công (${toggleModeShortcut})`}
+            {formatUiString(
+              isAutoMode
+                ? t.floatingBar.modeOnLabel
+                : t.floatingBar.modeOffLabel,
+              { shortcut: toggleModeShortcut }
+            )}
           </button>
 
           <div className="fb-lang-group">
@@ -875,7 +892,7 @@ export function FloatingBar() {
               type="button"
               className="fb-icon-btn fb-swap-btn"
               aria-label="Swap languages"
-              title="Swap languages"
+              title={t.floatingBar.swapTitle}
               onClick={handleSwapLanguages}
             >
               ⇄
@@ -902,9 +919,7 @@ export function FloatingBar() {
             role="group"
             aria-label="Tone"
             title={
-              isDimmedTone
-                ? "Tone văn phong áp dụng khi dùng Gemini / OpenAI"
-                : undefined
+              isDimmedTone ? t.floatingBar.toneDimmedTitle : undefined
             }
           >
             {TONES.map((tone) => (
@@ -915,7 +930,7 @@ export function FloatingBar() {
                 aria-pressed={settings.tone === tone}
                 onClick={() => handleToneChange(tone)}
               >
-                {TONE_LABELS[tone]}
+                {t.common.tones[tone]}
               </button>
             ))}
           </div>
@@ -925,7 +940,7 @@ export function FloatingBar() {
               type="button"
               className="fb-icon-btn"
               aria-label="Open settings"
-              title="Open settings"
+              title={t.floatingBar.openSettingsTitle}
               onClick={() => {
                 void openSettingsWindow();
               }}
@@ -950,7 +965,7 @@ export function FloatingBar() {
               type="button"
               className="fb-icon-btn fb-close-btn"
               aria-label="Close bar"
-              title="Đóng"
+              title={t.floatingBar.closeTitle}
               onClick={() => {
                 void handleCancel();
               }}
@@ -972,6 +987,7 @@ export function FloatingBar() {
               settings.recentLanguages ?? DEFAULT_SETTINGS.recentLanguages
             }
             variant="compact"
+            uiLanguage={settings.uiLanguage}
             onSelect={handlePickerSelect}
             onClose={() => {
               openLangPicker(null);
@@ -989,7 +1005,7 @@ export function FloatingBar() {
               autoFocus
               aria-label="Source text"
               className={`fb-textarea ${isOverLimit ? "is-invalid" : ""}`}
-              placeholder="Gõ nội dung cần dịch... (Enter để chèn, Shift+Enter xuống dòng, Esc để đóng)"
+              placeholder={t.floatingBar.sourcePlaceholder}
               value={sourceText}
               onChange={ime.handleChange}
               onCompositionStart={ime.handleCompositionStart}
@@ -1014,8 +1030,8 @@ export function FloatingBar() {
               className="fb-textarea fb-textarea-preview"
               placeholder={
                 settings.livePreviewEnabled
-                  ? "Bản dịch xem trước..."
-                  : "Live preview tắt — nhấn Enter để dịch và chèn"
+                  ? t.floatingBar.previewPlaceholderOn
+                  : t.floatingBar.previewPlaceholderOff
               }
               value={translatedText}
               onChange={(e) => {
@@ -1029,7 +1045,9 @@ export function FloatingBar() {
                 {(isTranslating || isCommitting) && (
                   <span className="fb-badge fb-badge-loading" role="status">
                     <span className="fb-spinner" aria-hidden="true" />
-                    {isCommitting ? "Inserting..." : "Translating..."}
+                    {isCommitting
+                      ? t.floatingBar.inserting
+                      : t.floatingBar.translating}
                   </span>
                 )}
                 {!isTranslating && latencyMs !== null && (
@@ -1039,22 +1057,24 @@ export function FloatingBar() {
                 )}
                 {usedOfflineFallback && (
                   <span className="fb-badge fb-badge-offline">
-                    ⚡ Offline Fallback
+                    {t.floatingBar.offlineFallback}
                   </span>
                 )}
                 {!usedOfflineFallback &&
                   settings.activeProvider === "Offline" &&
                   latencyMs !== null && (
                     <span className="fb-badge fb-badge-offline">
-                      ⚡ Offline Local
+                      {t.floatingBar.offlineLocal}
                     </span>
                   )}
                 {isPreviewManuallyEdited && (
-                  <span className="fb-badge fb-badge-edited">Edited</span>
+                  <span className="fb-badge fb-badge-edited">
+                    {t.floatingBar.edited}
+                  </span>
                 )}
                 {offCopiedNotice && (
                   <span className="fb-badge fb-badge-latency" role="status">
-                    ✓ Đã copy bản dịch vào Clipboard!
+                    {t.floatingBar.copiedToClipboardNotice}
                   </span>
                 )}
               </div>
@@ -1067,7 +1087,7 @@ export function FloatingBar() {
                   void handleCopyPreview();
                 }}
               >
-                {copiedNotice ? "Copied" : "Copy"}
+                {copiedNotice ? t.common.copied : t.common.copy}
               </button>
             </div>
           </div>
@@ -1091,7 +1111,7 @@ export function FloatingBar() {
                     void openSettingsWindow("permissions");
                   }}
                 >
-                  Grant Accessibility
+                  {t.common.grantAccessibility}
                 </button>
               )}
               {showDownloadOfflineBtn && (
@@ -1102,7 +1122,7 @@ export function FloatingBar() {
                     void openSettingsWindow("offline");
                   }}
                 >
-                  Download Offline Pack
+                  {t.common.downloadOfflinePack}
                 </button>
               )}
               {(Boolean(warning) ||
@@ -1116,7 +1136,7 @@ export function FloatingBar() {
                     );
                   }}
                 >
-                  Open Settings
+                  {t.common.openSettings}
                 </button>
               )}
             </div>
@@ -1126,12 +1146,12 @@ export function FloatingBar() {
         <footer className="fb-footer">
           <div className="fb-footer-left">
             <span className="fb-provider-badge" title="Active translation provider">
-              {COMPACT_PROVIDER_LABELS[settings.activeProvider]}
+              {t.common.compactProviders[settings.activeProvider]}
             </span>
             <span className="fb-hints-text">
               {isAutoMode
-                ? "Enter: tự điền vào ô input • Shift+Enter: xuống dòng • Esc: tạm bỏ qua"
-                : "Chế độ OFF: Gõ tại đây & bấm Enter (hoặc Copy) để chép vào clipboard"}
+                ? t.floatingBar.footerHintOn
+                : t.floatingBar.footerHintOff}
             </span>
           </div>
           <div className="fb-actions">
@@ -1143,7 +1163,7 @@ export function FloatingBar() {
                   void handleCancel();
                 }}
               >
-                Cancel
+                {t.common.cancel}
               </button>
             ) : (
               <button
@@ -1152,7 +1172,7 @@ export function FloatingBar() {
                 disabled={!sourceText && !translatedText}
                 onClick={handleQuickClear}
               >
-                Xóa nhanh
+                {t.floatingBar.clearDraft}
               </button>
             )}
             <button
@@ -1165,11 +1185,11 @@ export function FloatingBar() {
             >
               {isCommitting
                 ? isAutoMode
-                  ? "Đang chèn..."
-                  : "Đang copy..."
+                  ? t.floatingBar.inserting
+                  : t.floatingBar.copying
                 : isAutoMode
-                  ? "Chèn (Enter)"
-                  : "Copy bản dịch (Enter)"}
+                  ? t.floatingBar.insertAction
+                  : t.floatingBar.copyAction}
             </button>
           </div>
         </footer>

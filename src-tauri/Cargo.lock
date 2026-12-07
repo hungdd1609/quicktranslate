@@ -3145,7 +3145,7 @@ dependencies = [
 
 [[package]]
 name = "quicktranslate"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "core-foundation 0.10.1",

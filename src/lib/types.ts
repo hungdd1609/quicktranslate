@@ -13,6 +13,18 @@ export type TargetLanguage = string;
 
 export type Tone = "Neutral" | "Formal" | "Casual";
 export type ProviderKind = "GoogleFree" | "Gemini" | "OpenAiCompat" | "Offline";
+export type UiLocale =
+  | "en"
+  | "vi"
+  | "zh-CN"
+  | "ja"
+  | "ko"
+  | "es"
+  | "fr"
+  | "pt"
+  | "ru"
+  | "id";
+export type UiLanguage = UiLocale | "auto";
 
 export interface GeminiConfig {
   model: string;
@@ -30,6 +42,7 @@ export interface WindowPosition {
 
 export interface AppSettings {
   schemaVersion: number;
+  uiLanguage: UiLanguage;
   hotkey: string;
   toggleModeHotkey: string;
   autoInterceptEnabled: boolean;
@@ -163,7 +176,8 @@ export const TONE_LABELS: Record<Tone, string> = {
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  schemaVersion: 5,
+  schemaVersion: 6,
+  uiLanguage: "en",
   hotkey: "CommandOrControl+Alt+T",
   toggleModeHotkey: "CommandOrControl+;",
   autoInterceptEnabled: true,

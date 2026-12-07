@@ -312,10 +312,12 @@ fn parse_google_dict_response(parsed: GoogleDictResponse, target_lang: &str) -> 
 
         let usage_note = if nuance_items.is_empty() {
             None
-        } else if target_lang == "vi" {
-            Some(format!("Sắc thái: {}", nuance_items.join("; ")))
         } else {
-            Some(format!("Synonyms: {}", nuance_items.join("; ")))
+            Some(format!(
+                "{}: {}",
+                crate::i18n::nuances_prefix(target_lang),
+                nuance_items.join("; ")
+            ))
         };
 
         entries.push(DictionaryPosEntry {
@@ -608,11 +610,10 @@ async fn enrich_with_free_dictionary(
             .cloned()
             .unwrap_or(orig_note);
 
-        let formatted_note = if effective_target == "vi" {
-            format!("Cách dùng: {translated_note}")
-        } else {
-            format!("Usage: {translated_note}")
-        };
+        let formatted_note = format!(
+            "{}: {translated_note}",
+            crate::i18n::usage_prefix(effective_target)
+        );
 
         if let Some(existing) = dict_res
             .entries

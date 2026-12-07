@@ -660,6 +660,10 @@ pub fn apply_tray_tone(settings: &mut AppSettings, new_tone: Tone) {
     settings.tone = new_tone;
 }
 
+pub fn apply_tray_ui_language(settings: &mut AppSettings, new_ui_lang: &str) {
+    settings.ui_language = crate::i18n::normalize_ui_language(new_ui_lang);
+}
+
 pub fn save_bar_position(app: &AppHandle, position: WindowPosition) -> Result<(), AppError> {
     let state = app.state::<AppState>();
     let mut next = state.current_settings()?;
@@ -1179,5 +1183,20 @@ mod tests {
         assert!(matches!(dup, Err(AppError::ShortcutConflict(_))));
 
         assert!(ensure_distinct_hotkeys("CommandOrControl+Alt+T", "CommandOrControl+;").is_ok());
+    }
+
+    #[test]
+    fn apply_tray_ui_language_normalizes_value() {
+        let mut settings = AppSettings::default();
+        assert_eq!(settings.ui_language, "en");
+
+        apply_tray_ui_language(&mut settings, "VI");
+        assert_eq!(settings.ui_language, "vi");
+
+        apply_tray_ui_language(&mut settings, "auto");
+        assert_eq!(settings.ui_language, "auto");
+
+        apply_tray_ui_language(&mut settings, "invalid");
+        assert_eq!(settings.ui_language, "en");
     }
 }

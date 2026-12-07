@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act, within } from "@testing-library/react";
 import { SettingsWindow } from "./SettingsWindow";
 import * as ipc from "../../lib/ipc";
 import type { OfflineDownloadProgress } from "../../lib/offlineCatalog";
@@ -115,9 +115,7 @@ describe("SettingsWindow", () => {
     await waitFor(() => expect(ipc.getSettings).toHaveBeenCalled());
 
     // GoogleFree is default: Built-in Free badge, no API key input shown, Test Connection works
-    expect(
-      screen.getByText("Built-in Free — Không cần API Key")
-    ).toBeInTheDocument();
+    expect(screen.getByText("Built-in Free")).toBeInTheDocument();
     expect(screen.queryByLabelText("API key")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Test Connection" }));
@@ -130,7 +128,7 @@ describe("SettingsWindow", () => {
     await waitFor(() => {
       expect(ipc.getKeyStatus).toHaveBeenCalledWith("Gemini");
     });
-    expect(screen.getByText("Not Configured")).toBeInTheDocument();
+    expect(screen.getByText("Missing Key")).toBeInTheDocument();
 
     // Save API key
     fireEvent.change(screen.getByLabelText("API key"), {
@@ -141,7 +139,7 @@ describe("SettingsWindow", () => {
     await waitFor(() => {
       expect(ipc.setApiKey).toHaveBeenCalledWith("Gemini", "AIza-secret-test");
     });
-    expect(screen.getByText("Saved in OS Keychain")).toBeInTheDocument();
+    expect(screen.getByText("Saved in Keychain")).toBeInTheDocument();
 
     // Test Connection on Gemini
     vi.mocked(ipc.testProviderConnection).mockResolvedValueOnce({
@@ -163,7 +161,7 @@ describe("SettingsWindow", () => {
     await waitFor(() => {
       expect(ipc.deleteApiKey).toHaveBeenCalledWith("Gemini");
     });
-    expect(screen.getByText("Not Configured")).toBeInTheDocument();
+    expect(screen.getByText("Missing Key")).toBeInTheDocument();
 
     // Switch to OpenAI-Compatible and verify localhost/HTTPS hint
     fireEvent.click(screen.getByRole("radio", { name: /OpenAI-Compatible/i }));
@@ -522,8 +520,9 @@ describe("SettingsWindow", () => {
     fireEvent.change(screen.getByLabelText("Filter offline packs"), {
       target: { value: "Japanese" },
     });
-    expect(screen.getByText(/日本語/)).toBeInTheDocument();
-    expect(screen.queryByText(/Tiếng Việt/)).not.toBeInTheDocument();
+    const packList = document.querySelector(".offline-pack-list") as HTMLElement;
+    expect(within(packList).getByText(/日本語/)).toBeInTheDocument();
+    expect(within(packList).queryByText(/Tiếng Việt/)).not.toBeInTheDocument();
 
     // Click Download on Japanese pack
     fireEvent.click(screen.getByRole("button", { name: "Download" }));
@@ -611,5 +610,43 @@ describe("SettingsWindow", () => {
         })
       );
     });
+  });
+
+  it("v0.6.0: switches UI language live via sidebar switcher and persists immediately", async () => {
+    render(<SettingsWindow />);
+    await waitFor(() => expect(ipc.getSettings).toHaveBeenCalled());
+
+    expect(document.documentElement.lang).toBe("en");
+    expect(
+      screen.getByRole("tab", { name: "Provider & API Keys" })
+    ).toBeInTheDocument();
+
+    const uiSelect = screen.getByLabelText("UI language") as HTMLSelectElement;
+    expect(uiSelect.value).toBe("en");
+
+    fireEvent.change(uiSelect, { target: { value: "vi" } });
+    await waitFor(() => {
+      expect(ipc.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ uiLanguage: "vi" })
+      );
+    });
+    expect(document.documentElement.lang).toBe("vi");
+    expect(
+      screen.getByRole("tab", { name: "Nguồn dịch & API Key" })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Nguồn dịch thuật" })
+    ).toBeInTheDocument();
+
+    fireEvent.change(uiSelect, { target: { value: "ja" } });
+    await waitFor(() => {
+      expect(ipc.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ uiLanguage: "ja" })
+      );
+    });
+    expect(document.documentElement.lang).toBe("ja");
+    expect(
+      screen.getByRole("tab", { name: "翻訳エンジン & APIキー" })
+    ).toBeInTheDocument();
   });
 });

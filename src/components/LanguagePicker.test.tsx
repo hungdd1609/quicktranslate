@@ -59,7 +59,7 @@ describe("LanguagePicker", () => {
       screen.getByRole("button", { name: "Auto Detect" })
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("option", { name: /Detect language/i })
+      screen.getByRole("option", { name: /Auto Detect/i })
     ).toHaveAttribute("aria-selected", "true");
 
     rerender(

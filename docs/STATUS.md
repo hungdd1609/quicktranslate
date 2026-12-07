@@ -3,7 +3,7 @@
 Last updated: 2026-12-07
 
 ## Current Phase
-- **Phase 7: Release Packaging (`0.5.0` — Mouse Selection Dictionary & Sentence Tooltip)** — **READY FOR USER REVIEW & LIVE USE**
+- **Phase 7: Release Packaging (`0.6.0` — 10-Language UI Localization + Popular Communities + Mouse Selection Tooltip)** — **READY FOR USER REVIEW & LIVE USE**
 
 ## Phase Gate Tracker
 | Phase | Owner | Output | Status |

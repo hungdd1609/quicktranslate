@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getUiStrings, resolveUiLocale } from "../../i18n";
 import {
   copyTextToClipboard,
   dismissSelectionTooltip,
@@ -106,6 +107,13 @@ export function SelectionTooltip() {
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+
+  const uiLocale = resolveUiLocale(settings.uiLanguage);
+  const t = getUiStrings(settings.uiLanguage);
+
+  useEffect(() => {
+    document.documentElement.lang = uiLocale;
+  }, [uiLocale]);
 
   const downloadedPackIdsRef = useRef<Set<string>>(new Set());
   const lastRequestIdRef = useRef<number | undefined>(undefined);
@@ -432,7 +440,9 @@ export function SelectionTooltip() {
   };
 
   const modeBadgeLabel =
-    result?.mode === "dictionary" ? "📖 Từ điển" : "💬 Dịch câu";
+    result?.mode === "dictionary"
+      ? t.selectionTooltip.dictionaryBadge
+      : t.selectionTooltip.sentenceBadge;
   const detectedLabel = result?.detectedSourceLang
     ? result.detectedSourceLang.toUpperCase()
     : "AUTO";
@@ -461,14 +471,14 @@ export function SelectionTooltip() {
               value={activeTargetLang}
               onChange={(e) => handleTargetLangSwitch(e.target.value)}
             >
-              <optgroup label="★ Popular Communities">
+              <optgroup label={t.selectionTooltip.popularGroupLabel}>
                 {popularTargetOptions.map((opt) => (
                   <option key={opt.code} value={opt.code}>
                     {opt.name}
                   </option>
                 ))}
               </optgroup>
-              <optgroup label="All Languages">
+              <optgroup label={t.selectionTooltip.allLanguagesGroupLabel}>
                 {otherTargetOptions.map((opt) => (
                   <option key={opt.code} value={opt.code}>
                     {opt.name}
@@ -486,14 +496,14 @@ export function SelectionTooltip() {
                 void handleCopyPrimary();
               }}
             >
-              {copiedNotice ? "✓ Copied" : "Copy"}
+              {copiedNotice ? t.selectionTooltip.copiedCheck : t.common.copy}
             </button>
 
             <button
               type="button"
               className="st-close-btn"
               aria-label="Close tooltip"
-              title="Đóng (Esc)"
+              title={t.selectionTooltip.closeTitle}
               onClick={() => {
                 void dismissSelectionTooltip();
               }}
@@ -507,7 +517,7 @@ export function SelectionTooltip() {
           {isLoading && (
             <div className="st-loading" role="status">
               <span className="fb-spinner" aria-hidden="true" />
-              <span>Đang tra cứu...</span>
+              <span>{t.selectionTooltip.loading}</span>
             </div>
           )}
 
@@ -523,7 +533,7 @@ export function SelectionTooltip() {
                       void openSettingsWindow("offline");
                     }}
                   >
-                    Download Offline Pack
+                    {t.common.downloadOfflinePack}
                   </button>
                 )}
                 {isAuthErrorCode(error.code) && (
@@ -534,7 +544,7 @@ export function SelectionTooltip() {
                       void openSettingsWindow("provider");
                     }}
                   >
-                    Open Settings
+                    {t.common.openSettings}
                   </button>
                 )}
               </div>
@@ -553,7 +563,7 @@ export function SelectionTooltip() {
                     type="button"
                     className="st-audio-btn"
                     aria-label="Pronounce word"
-                    title="Phát âm"
+                    title={t.selectionTooltip.pronounceTitle}
                     onClick={handlePronounce}
                   >
                     🔊
@@ -566,7 +576,9 @@ export function SelectionTooltip() {
 
               {result.entries.length > 0 && (
                 <div className="st-section">
-                  <div className="st-section-title">Nghĩa &amp; Cách dùng</div>
+                  <div className="st-section-title">
+                    {t.selectionTooltip.meaningsUsageTitle}
+                  </div>
                   <ul className="st-entries-list">
                     {result.entries.map((entry, idx) => (
                       <li
@@ -594,7 +606,9 @@ export function SelectionTooltip() {
 
               {result.examples.length > 0 && (
                 <div className="st-section">
-                  <div className="st-section-title">Ví dụ sử dụng</div>
+                  <div className="st-section-title">
+                    {t.selectionTooltip.examplesTitle}
+                  </div>
                   <ul className="st-examples-list">
                     {result.examples.slice(0, 3).map((ex, idx) => (
                       <li key={idx} className="st-example-item">
@@ -615,7 +629,9 @@ export function SelectionTooltip() {
               <div className="st-source-caption" title={result.sourceText}>
                 {result.sourceText}
               </div>
-              <div className="st-section-title">Ý nghĩa</div>
+              <div className="st-section-title">
+                {t.selectionTooltip.meaningTitle}
+              </div>
               <div className="st-sentence-meaning">
                 {result.primaryTranslation}
               </div>
@@ -623,9 +639,7 @@ export function SelectionTooltip() {
           )}
 
           {!isLoading && !error && !result && (
-            <div className="st-empty">
-              Bôi đen từ hoặc câu bất kỳ để xem nghĩa tức thì.
-            </div>
+            <div className="st-empty">{t.selectionTooltip.emptyPrompt}</div>
           )}
         </div>
 
@@ -633,8 +647,8 @@ export function SelectionTooltip() {
           <footer className="st-footer">
             <span className="fb-badge fb-badge-offline">
               {result.usedOfflineFallback
-                ? "⚡ Offline Fallback"
-                : "⚡ Offline Neural"}
+                ? t.selectionTooltip.offlineFallback
+                : t.selectionTooltip.offlineNeural}
             </span>
           </footer>
         )}

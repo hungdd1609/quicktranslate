@@ -581,12 +581,12 @@ describe("FloatingBar", () => {
 
     // Default ON mode
     const toggleBtn = screen.getByLabelText("Toggle auto input mode");
-    expect(toggleBtn).toHaveTextContent("ON • Tự điền");
+    expect(toggleBtn).toHaveTextContent("ON • Auto-Insert");
     expect(toggleBtn).toHaveAttribute("aria-pressed", "true");
     expect(
-      screen.getByRole("button", { name: "Chèn (Enter)" })
+      screen.getByRole("button", { name: "Insert (Enter)" })
     ).toBeInTheDocument();
-    expect(screen.getByText("Google Dịch (Free)")).toBeInTheDocument();
+    expect(screen.getByText("Google Translate (Free)")).toBeInTheDocument();
 
     // Toggle to OFF mode
     fireEvent.click(toggleBtn);
@@ -594,10 +594,10 @@ describe("FloatingBar", () => {
       expect(ipc.setAutoIntercept).toHaveBeenCalledWith(false);
     });
 
-    expect(toggleBtn).toHaveTextContent("OFF • Copy thủ công");
+    expect(toggleBtn).toHaveTextContent("OFF • Manual Copy");
     expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
     expect(
-      screen.getByRole("button", { name: "Copy bản dịch (Enter)" })
+      screen.getByRole("button", { name: "Copy (Enter)" })
     ).toBeInTheDocument();
 
     const sourceTextarea = screen.getByLabelText(
@@ -619,7 +619,7 @@ describe("FloatingBar", () => {
     expect(sourceTextarea.value).toBe("Chào bạn");
     expect(previewTextarea.value).toBe("Hello team");
     expect(
-      screen.getByText("✓ Đã copy bản dịch vào Clipboard!")
+      screen.getByText("✓ Copied translation to clipboard!")
     ).toBeInTheDocument();
 
     // Esc in Mode OFF clears draft without calling cancelSession
@@ -740,7 +740,7 @@ describe("FloatingBar", () => {
       await waitFor(() => expect(ipc.getSettings).toHaveBeenCalled());
 
       const toggleBtn = screen.getByLabelText("Toggle auto input mode");
-      expect(toggleBtn).toHaveTextContent("ON • Tự điền (⌘;)");
+      expect(toggleBtn).toHaveTextContent("ON • Auto-Insert (⌘;)");
 
       act(() => {
         settingsChangedHandler?.({
@@ -750,7 +750,7 @@ describe("FloatingBar", () => {
         });
       });
 
-      expect(toggleBtn).toHaveTextContent("OFF • Copy thủ công (⌘E)");
+      expect(toggleBtn).toHaveTextContent("OFF • Manual Copy (⌘E)");
     } finally {
       platformSpy.mockRestore();
     }
@@ -839,5 +839,35 @@ describe("FloatingBar", () => {
     });
     fireEvent.click(downloadBtn);
     expect(ipc.openSettingsWindow).toHaveBeenCalledWith("offline");
+  });
+
+  it("v0.6.0: switches FloatingBar labels live when uiLanguage changes via qt://settings-changed", async () => {
+    render(<FloatingBar />);
+    await waitFor(() => expect(ipc.getSettings).toHaveBeenCalled());
+
+    expect(document.documentElement.lang).toBe("en");
+    expect(
+      screen.getByRole("button", { name: "Insert (Enter)" })
+    ).toBeInTheDocument();
+
+    act(() => {
+      settingsChangedHandler?.({ ...DEFAULT_SETTINGS, uiLanguage: "vi" });
+    });
+    expect(document.documentElement.lang).toBe("vi");
+    expect(
+      screen.getByRole("button", { name: "Chèn (Enter)" })
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Hủy" })).toBeInTheDocument();
+
+    act(() => {
+      settingsChangedHandler?.({ ...DEFAULT_SETTINGS, uiLanguage: "ja" });
+    });
+    expect(document.documentElement.lang).toBe("ja");
+    expect(
+      screen.getByRole("button", { name: "挿入 (Enter)" })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "キャンセル" })
+    ).toBeInTheDocument();
   });
 });
