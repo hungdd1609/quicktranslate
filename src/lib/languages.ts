@@ -133,14 +133,20 @@ export const GOOGLE_LANGUAGES: readonly LanguageOption[] = [
   { code: "zu", name: "Zulu", nativeName: "isiZulu" },
 ];
 
-export const DEFAULT_RECENT_LANGUAGES: string[] = [
+export const POPULAR_LANGUAGES: readonly string[] = [
   "vi",
   "en",
-  "pt",
-  "tet",
   "zh-CN",
   "ja",
+  "ko",
+  "es",
+  "fr",
+  "pt",
+  "ru",
+  "id",
 ];
+
+export const DEFAULT_RECENT_LANGUAGES: string[] = [...POPULAR_LANGUAGES];
 
 const LEGACY_MAP: Record<string, string> = {
   auto: "auto",
@@ -248,7 +254,7 @@ export function searchLanguages(
 export function pushRecentLanguage(
   recent: readonly string[],
   code: string,
-  maxItems = 8
+  maxItems = 10
 ): string[] {
   const normalized = normalizeLanguageCode(code, false);
   if (normalized === "auto") {

@@ -19,6 +19,7 @@ import {
 } from "../../lib/ipc";
 import {
   GOOGLE_LANGUAGES,
+  POPULAR_LANGUAGES,
   getLanguageOption,
   normalizeLanguageCode,
   pushRecentLanguage,
@@ -347,25 +348,33 @@ export function SelectionTooltip() {
     };
   }, [handleSelectionPayload, refreshDownloadedPacks]);
 
-  const targetLanguageOptions = useMemo(() => {
+  const { popularTargetOptions, otherTargetOptions } = useMemo(() => {
     const seen = new Set<string>();
-    const options: Array<{ code: string; name: string }> = [];
+    const popular: Array<{ code: string; name: string }> = [];
+    const others: Array<{ code: string; name: string }> = [];
 
+    for (const raw of POPULAR_LANGUAGES) {
+      const code = normalizeLanguageCode(raw, false);
+      if (code && code !== "auto" && !seen.has(code)) {
+        seen.add(code);
+        popular.push({ code, name: getLanguageOption(code).name });
+      }
+    }
     const recent = settings.recentLanguages ?? DEFAULT_SETTINGS.recentLanguages;
     for (const raw of recent) {
       const code = normalizeLanguageCode(raw, false);
       if (code && code !== "auto" && !seen.has(code)) {
         seen.add(code);
-        options.push({ code, name: getLanguageOption(code).name });
+        popular.push({ code, name: getLanguageOption(code).name });
       }
     }
     for (const lang of GOOGLE_LANGUAGES) {
       if (!seen.has(lang.code)) {
         seen.add(lang.code);
-        options.push({ code: lang.code, name: lang.name });
+        others.push({ code: lang.code, name: lang.name });
       }
     }
-    return options;
+    return { popularTargetOptions: popular, otherTargetOptions: others };
   }, [settings.recentLanguages]);
 
   const handleCopyPrimary = async () => {
@@ -452,11 +461,20 @@ export function SelectionTooltip() {
               value={activeTargetLang}
               onChange={(e) => handleTargetLangSwitch(e.target.value)}
             >
-              {targetLanguageOptions.map((opt) => (
-                <option key={opt.code} value={opt.code}>
-                  {opt.name}
-                </option>
-              ))}
+              <optgroup label="★ Popular Communities">
+                {popularTargetOptions.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.name}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="All Languages">
+                {otherTargetOptions.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.name}
+                  </option>
+                ))}
+              </optgroup>
             </select>
 
             <button

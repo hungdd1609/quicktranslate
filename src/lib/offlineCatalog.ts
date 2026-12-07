@@ -5,13 +5,15 @@ export interface ModelSpec {
 }
 
 export interface OfflineLanguagePackSpec {
-  /** Pack identifier (e.g. "vi", "zh", "ja", "pt", "fr", ...) */
+  /** Pack identifier (e.g. "vi", "zh", "ja", "ko", "pt", "fr", ...) */
   id: string;
   name: string;
   nativeName: string;
   /** Canonical QuickTranslate language codes covered by this pack */
   langCodes: string[];
   approxSizeMb: number;
+  /** Highlighted among the Top 10 Popular Global Community Languages */
+  popular?: boolean;
   /** Model translating from this language into English ("en") */
   toEn: ModelSpec;
   /** Model(s) translating from English ("en") into each covered language code */
@@ -50,6 +52,7 @@ export const OFFLINE_LANGUAGE_PACKS: readonly OfflineLanguagePackSpec[] = [
     nativeName: "Tiếng Việt",
     langCodes: ["vi"],
     approxSizeMb: 198,
+    popular: true,
     toEn: { repo: "Xenova/opus-mt-vi-en", prefix: "" },
     fromEn: { vi: { repo: "Xenova/opus-mt-en-vi", prefix: ">>vie<< " } },
   },
@@ -59,6 +62,7 @@ export const OFFLINE_LANGUAGE_PACKS: readonly OfflineLanguagePackSpec[] = [
     nativeName: "中文 (简体 / 繁體)",
     langCodes: ["zh-CN", "zh-TW"],
     approxSizeMb: 210,
+    popular: true,
     toEn: { repo: "Xenova/opus-mt-zh-en", prefix: "" },
     fromEn: {
       "zh-CN": { repo: "Xenova/opus-mt-en-zh", prefix: ">>cmn_Hans<< " },
@@ -71,26 +75,19 @@ export const OFFLINE_LANGUAGE_PACKS: readonly OfflineLanguagePackSpec[] = [
     nativeName: "日本語",
     langCodes: ["ja"],
     approxSizeMb: 195,
+    popular: true,
     toEn: { repo: "Xenova/opus-mt-ja-en", prefix: "" },
     fromEn: { ja: { repo: "Xenova/opus-mt-en-jap", prefix: "" } },
   },
   {
-    id: "pt",
-    name: "Portuguese",
-    nativeName: "Português",
-    langCodes: ["pt"],
+    id: "ko",
+    name: "Korean",
+    nativeName: "한국어",
+    langCodes: ["ko"],
     approxSizeMb: 205,
-    toEn: { repo: "Xenova/opus-mt-ROMANCE-en", prefix: "" },
-    fromEn: { pt: { repo: "Xenova/opus-mt-en-ROMANCE", prefix: ">>pt<< " } },
-  },
-  {
-    id: "fr",
-    name: "French",
-    nativeName: "Français",
-    langCodes: ["fr"],
-    approxSizeMb: 198,
-    toEn: { repo: "Xenova/opus-mt-fr-en", prefix: "" },
-    fromEn: { fr: { repo: "Xenova/opus-mt-en-fr", prefix: "" } },
+    popular: true,
+    toEn: { repo: "Xenova/opus-mt-ko-en", prefix: "" },
+    fromEn: { ko: { repo: "teamwon/opus-mt-en-ko-onnx", prefix: "" } },
   },
   {
     id: "es",
@@ -98,17 +95,29 @@ export const OFFLINE_LANGUAGE_PACKS: readonly OfflineLanguagePackSpec[] = [
     nativeName: "Español",
     langCodes: ["es"],
     approxSizeMb: 200,
+    popular: true,
     toEn: { repo: "Xenova/opus-mt-es-en", prefix: "" },
     fromEn: { es: { repo: "Xenova/opus-mt-en-es", prefix: "" } },
   },
   {
-    id: "de",
-    name: "German",
-    nativeName: "Deutsch",
-    langCodes: ["de"],
-    approxSizeMb: 196,
-    toEn: { repo: "Xenova/opus-mt-de-en", prefix: "" },
-    fromEn: { de: { repo: "Xenova/opus-mt-en-de", prefix: "" } },
+    id: "fr",
+    name: "French",
+    nativeName: "Français",
+    langCodes: ["fr"],
+    approxSizeMb: 198,
+    popular: true,
+    toEn: { repo: "Xenova/opus-mt-fr-en", prefix: "" },
+    fromEn: { fr: { repo: "Xenova/opus-mt-en-fr", prefix: "" } },
+  },
+  {
+    id: "pt",
+    name: "Portuguese",
+    nativeName: "Português",
+    langCodes: ["pt"],
+    approxSizeMb: 205,
+    popular: true,
+    toEn: { repo: "Xenova/opus-mt-ROMANCE-en", prefix: "" },
+    fromEn: { pt: { repo: "Xenova/opus-mt-en-ROMANCE", prefix: ">>pt<< " } },
   },
   {
     id: "ru",
@@ -116,6 +125,7 @@ export const OFFLINE_LANGUAGE_PACKS: readonly OfflineLanguagePackSpec[] = [
     nativeName: "Русский",
     langCodes: ["ru"],
     approxSizeMb: 202,
+    popular: true,
     toEn: { repo: "Xenova/opus-mt-ru-en", prefix: "" },
     fromEn: { ru: { repo: "Xenova/opus-mt-en-ru", prefix: "" } },
   },
@@ -125,8 +135,18 @@ export const OFFLINE_LANGUAGE_PACKS: readonly OfflineLanguagePackSpec[] = [
     nativeName: "Bahasa Indonesia",
     langCodes: ["id"],
     approxSizeMb: 190,
+    popular: true,
     toEn: { repo: "Xenova/opus-mt-id-en", prefix: "" },
     fromEn: { id: { repo: "Xenova/opus-mt-en-id", prefix: "" } },
+  },
+  {
+    id: "de",
+    name: "German",
+    nativeName: "Deutsch",
+    langCodes: ["de"],
+    approxSizeMb: 196,
+    toEn: { repo: "Xenova/opus-mt-de-en", prefix: "" },
+    fromEn: { de: { repo: "Xenova/opus-mt-en-de", prefix: "" } },
   },
   {
     id: "it",
@@ -205,6 +225,9 @@ export function inferOfflineSourceLang(
   targetLang: string,
   downloadedPackIds: ReadonlySet<string>
 ): string | null {
+  if (/[\uac00-\ud7af\u1100-\u11ff]/.test(text) && downloadedPackIds.has("ko")) {
+    return "ko";
+  }
   if (/[\u3040-\u30ff]/.test(text) && downloadedPackIds.has("ja")) {
     return "ja";
   }

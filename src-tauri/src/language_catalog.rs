@@ -1,8 +1,11 @@
 use std::collections::HashSet;
 
 pub const AUTO_CODE: &str = "auto";
-pub const MAX_RECENT_LANGUAGES: usize = 8;
-pub const DEFAULT_RECENT_LANGUAGES: [&str; 6] = ["vi", "en", "pt", "tet", "zh-CN", "ja"];
+pub const MAX_RECENT_LANGUAGES: usize = 10;
+pub const POPULAR_COMMUNITY_LANGUAGES: [&str; 10] = [
+    "vi", "en", "zh-CN", "ja", "ko", "es", "fr", "pt", "ru", "id",
+];
+pub const DEFAULT_RECENT_LANGUAGES: [&str; 10] = POPULAR_COMMUNITY_LANGUAGES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LanguageEntry {

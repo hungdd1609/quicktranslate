@@ -45,20 +45,20 @@ pub const OFFLINE_PACK_SPECS: &[OfflinePackSpec] = &[
         repos: &["Xenova/opus-mt-ja-en", "Xenova/opus-mt-en-jap"],
     },
     OfflinePackSpec {
-        id: "pt",
-        repos: &["Xenova/opus-mt-ROMANCE-en", "Xenova/opus-mt-en-ROMANCE"],
-    },
-    OfflinePackSpec {
-        id: "fr",
-        repos: &["Xenova/opus-mt-fr-en", "Xenova/opus-mt-en-fr"],
+        id: "ko",
+        repos: &["Xenova/opus-mt-ko-en", "teamwon/opus-mt-en-ko-onnx"],
     },
     OfflinePackSpec {
         id: "es",
         repos: &["Xenova/opus-mt-es-en", "Xenova/opus-mt-en-es"],
     },
     OfflinePackSpec {
-        id: "de",
-        repos: &["Xenova/opus-mt-de-en", "Xenova/opus-mt-en-de"],
+        id: "fr",
+        repos: &["Xenova/opus-mt-fr-en", "Xenova/opus-mt-en-fr"],
+    },
+    OfflinePackSpec {
+        id: "pt",
+        repos: &["Xenova/opus-mt-ROMANCE-en", "Xenova/opus-mt-en-ROMANCE"],
     },
     OfflinePackSpec {
         id: "ru",
@@ -67,6 +67,10 @@ pub const OFFLINE_PACK_SPECS: &[OfflinePackSpec] = &[
     OfflinePackSpec {
         id: "id",
         repos: &["Xenova/opus-mt-id-en", "Xenova/opus-mt-en-id"],
+    },
+    OfflinePackSpec {
+        id: "de",
+        repos: &["Xenova/opus-mt-de-en", "Xenova/opus-mt-en-de"],
     },
     OfflinePackSpec {
         id: "it",
@@ -781,7 +785,8 @@ mod tests {
         .expect("manager");
 
         let before = mgr.list_packs();
-        assert_eq!(before.len(), 16);
+        assert_eq!(before.len(), OFFLINE_PACK_SPECS.len());
+        assert!(before.iter().any(|p| p.id == "ko"));
         assert!(!before.iter().find(|p| p.id == "vi").unwrap().downloaded);
 
         let events = StdMutex::new(Vec::<OfflineDownloadProgress>::new());

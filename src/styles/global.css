@@ -871,6 +871,20 @@ code {
   color: var(--qt-text-secondary);
 }
 
+.offline-popular-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #fde68a;
+  background: rgba(251, 191, 36, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .offline-pack-codes {
   padding: 1px 6px;
   border-radius: 4px;
@@ -1408,6 +1422,12 @@ code {
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--qt-text-muted);
+}
+
+.lp-popular-label {
+  color: #fbbf24;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .lp-recent-chips {

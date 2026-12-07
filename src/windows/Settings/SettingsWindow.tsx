@@ -1517,6 +1517,11 @@ export function SettingsWindow() {
                             ({pack.nativeName})
                           </span>
                         </span>
+                        {pack.popular && (
+                          <span className="offline-popular-badge">
+                            ★ Popular
+                          </span>
+                        )}
                         <span className="offline-pack-codes">
                           {pack.langCodes.map((c) => c.toUpperCase()).join(", ")}
                         </span>

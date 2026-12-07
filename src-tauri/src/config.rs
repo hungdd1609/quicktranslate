@@ -647,7 +647,9 @@ mod tests {
         assert!(migrated.selection_translate_enabled);
         assert_eq!(migrated.selection_target_lang, "vi");
         assert!(migrated.offline_fallback_enabled);
-        assert_eq!(migrated.recent_languages, default_recent_languages());
+        assert_eq!(migrated.recent_languages[0], "tet");
+        assert!(migrated.recent_languages.contains(&"vi".to_string()));
+        assert_eq!(migrated.recent_languages.len(), 10);
 
         fs::write(
             &history_path,

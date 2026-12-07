@@ -106,9 +106,9 @@ describe("LanguagePicker", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(parentKeyDown).not.toHaveBeenCalled();
 
-    // Clear button restores recent chips
+    // Clear button restores popular chips
     fireEvent.click(screen.getByLabelText("Clear language search"));
     expect((searchInput as HTMLInputElement).value).toBe("");
-    expect(screen.getByLabelText("Recent languages")).toBeInTheDocument();
+    expect(screen.getByLabelText("Popular languages")).toBeInTheDocument();
   });
 });

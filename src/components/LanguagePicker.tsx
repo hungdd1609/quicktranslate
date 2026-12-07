@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AUTO_LANGUAGE_OPTION,
+  POPULAR_LANGUAGES,
   getLanguageOption,
   normalizeLanguageCode,
   searchLanguages,
@@ -39,23 +40,33 @@ export function LanguagePicker({
     [query, includeAuto]
   );
 
-  const quickChips = useMemo(() => {
-    const chips: LanguageOption[] = [];
+  const { popularChips, extraRecentChips } = useMemo(() => {
+    const popular: LanguageOption[] = [];
     const seen = new Set<string>();
 
     if (includeAuto) {
-      chips.push(AUTO_LANGUAGE_OPTION);
+      popular.push(AUTO_LANGUAGE_OPTION);
       seen.add(AUTO_LANGUAGE_OPTION.code);
     }
 
+    for (const rawCode of POPULAR_LANGUAGES) {
+      const code = normalizeLanguageCode(rawCode, false);
+      if (code && code !== "auto" && !seen.has(code)) {
+        seen.add(code);
+        popular.push(getLanguageOption(code));
+      }
+    }
+
+    const extra: LanguageOption[] = [];
     for (const rawCode of recentCodes) {
       const code = normalizeLanguageCode(rawCode, false);
       if (code && code !== "auto" && !seen.has(code)) {
         seen.add(code);
-        chips.push(getLanguageOption(code));
+        extra.push(getLanguageOption(code));
       }
     }
-    return chips;
+
+    return { popularChips: popular, extraRecentChips: extra };
   }, [includeAuto, recentCodes]);
 
   const handleContainerKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -142,11 +153,11 @@ export function LanguagePicker({
         </button>
       </div>
 
-      {query.trim() === "" && quickChips.length > 0 && (
-        <div className="lp-recent-row" aria-label="Recent languages">
-          <span className="lp-recent-label">Recent</span>
+      {query.trim() === "" && popularChips.length > 0 && (
+        <div className="lp-recent-row" aria-label="Popular languages">
+          <span className="lp-recent-label lp-popular-label">★ Popular</span>
           <div className="lp-recent-chips">
-            {quickChips.map((chip) => {
+            {popularChips.map((chip) => {
               const isSelected = chip.code === normalizedSelected;
               return (
                 <button
@@ -157,6 +168,28 @@ export function LanguagePicker({
                   onClick={() => onSelect(chip.code)}
                 >
                   {chip.code === "auto" ? "Auto Detect" : chip.name}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {query.trim() === "" && extraRecentChips.length > 0 && (
+        <div className="lp-recent-row" aria-label="Recent languages">
+          <span className="lp-recent-label">Recent</span>
+          <div className="lp-recent-chips">
+            {extraRecentChips.map((chip) => {
+              const isSelected = chip.code === normalizedSelected;
+              return (
+                <button
+                  key={chip.code}
+                  type="button"
+                  className={`lp-chip ${isSelected ? "is-active" : ""}`}
+                  aria-pressed={isSelected}
+                  onClick={() => onSelect(chip.code)}
+                >
+                  {chip.name}
                 </button>
               );
             })}

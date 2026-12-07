@@ -13,7 +13,7 @@ use crate::orchestrator::{self, AppState};
 
 const TRAY_ICON_BYTES: &[u8] = include_bytes!("../icons/tray-icon.png");
 const TRAY_ID: &str = "quicktranslate-tray";
-const TRAY_LANG_SLOT_COUNT: usize = 6;
+const TRAY_LANG_SLOT_COUNT: usize = 10;
 
 const ID_TOGGLE_AUTO_INTERCEPT: &str = "tray_toggle_auto_intercept";
 const ID_SELECTION_TRANSLATE: &str = "tray_selection_translate";
@@ -556,18 +556,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tray_display_codes_includes_active_language_within_6_slots() {
+    fn tray_display_codes_includes_active_language_within_slots() {
         let recent = vec![
             "vi".to_string(),
             "en".to_string(),
-            "pt".to_string(),
-            "tet".to_string(),
             "zh-CN".to_string(),
             "ja".to_string(),
+            "ko".to_string(),
+            "es".to_string(),
+            "fr".to_string(),
+            "pt".to_string(),
+            "ru".to_string(),
+            "id".to_string(),
         ];
-        let slots = tray_display_codes(&recent, Some("fr"));
-        assert_eq!(slots.len(), 6);
-        assert_eq!(slots[0], "fr");
+        let slots = tray_display_codes(&recent, Some("tet"));
+        assert_eq!(slots.len(), 10);
+        assert_eq!(slots[0], "tet");
         assert!(slots.contains(&"vi".to_string()));
     }
 }
