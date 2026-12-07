@@ -46,9 +46,9 @@
       {
         "label": "settings",
         "title": "QuickTranslate Settings",
-        "width": 760,
-        "height": 620,
-        "minWidth": 680,
+        "width": 840,
+        "height": 640,
+        "minWidth": 740,
         "minHeight": 520,
         "resizable": true,
         "decorations": true,

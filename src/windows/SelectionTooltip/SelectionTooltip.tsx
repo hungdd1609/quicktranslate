@@ -21,6 +21,7 @@ import {
   GOOGLE_LANGUAGES,
   getLanguageOption,
   normalizeLanguageCode,
+  pushRecentLanguage,
 } from "../../lib/languages";
 import {
   inferOfflineSourceLang,
@@ -95,7 +96,7 @@ export function SelectionTooltip() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [activeText, setActiveText] = useState("");
   const [activeTargetLang, setActiveTargetLang] = useState(
-    DEFAULT_SETTINGS.targetLang
+    DEFAULT_SETTINGS.selectionTargetLang
   );
   const [result, setResult] = useState<SelectionLookupResult | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -258,7 +259,7 @@ export function SelectionTooltip() {
       if (payload.requestId !== undefined) {
         lastRequestIdRef.current = payload.requestId;
       }
-      const target = payload.targetLang || activeSettings.targetLang;
+      const target = payload.targetLang || activeSettings.selectionTargetLang;
       void runLookup(payload.text, target, activeSettings);
     },
     [runLookup]
@@ -282,7 +283,9 @@ export function SelectionTooltip() {
     void onSettingsChanged((fresh) => {
       settingsRef.current = fresh;
       setSettings(fresh);
-      setActiveTargetLang(normalizeLanguageCode(fresh.targetLang, false));
+      setActiveTargetLang(
+        normalizeLanguageCode(fresh.selectionTargetLang, false)
+      );
     }).then((fn) => {
       unlistenSettings = fn;
     });
@@ -319,7 +322,7 @@ export function SelectionTooltip() {
         settingsRef.current = loadedSettings;
         setSettings(loadedSettings);
         setActiveTargetLang(
-          normalizeLanguageCode(loadedSettings.targetLang, false)
+          normalizeLanguageCode(loadedSettings.selectionTargetLang, false)
         );
         if (lastEvent) {
           handleSelectionPayload(lastEvent, loadedSettings);
@@ -405,16 +408,11 @@ export function SelectionTooltip() {
     const normalized = normalizeLanguageCode(nextTarget, false);
     setActiveTargetLang(normalized);
     const cur = settingsRef.current;
-    const curSource = normalizeLanguageCode(cur.sourceLang, true);
-    const nextSource =
-      curSource !== "auto" && curSource === normalized
-        ? normalizeLanguageCode(cur.targetLang, false)
-        : cur.sourceLang;
+    const recentBase = cur.recentLanguages ?? DEFAULT_SETTINGS.recentLanguages;
     const updated: AppSettings = {
       ...cur,
-      sourceLang: nextSource,
-      targetLang: normalized,
       selectionTargetLang: normalized,
+      recentLanguages: pushRecentLanguage(recentBase, normalized),
     };
     settingsRef.current = updated;
     setSettings(updated);

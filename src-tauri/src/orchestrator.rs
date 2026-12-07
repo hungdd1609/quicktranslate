@@ -646,6 +646,16 @@ pub fn apply_tray_target_lang(settings: &mut AppSettings, new_target: &str) {
     );
 }
 
+pub fn apply_tray_selection_target_lang(settings: &mut AppSettings, new_target: &str) {
+    let normalized_target = normalize_target_lang(new_target);
+    settings.selection_target_lang = normalized_target.clone();
+    settings.recent_languages = push_recent_language(
+        &settings.recent_languages,
+        &normalized_target,
+        MAX_RECENT_LANGUAGES,
+    );
+}
+
 pub fn apply_tray_tone(settings: &mut AppSettings, new_tone: Tone) {
     settings.tone = new_tone;
 }
@@ -993,7 +1003,7 @@ pub fn open_selection_tooltip(app: &AppHandle, text: String, cursor_pt: Option<(
     let payload = SelectionEventPayload {
         request_id,
         text: trimmed.to_string(),
-        target_lang: settings.target_lang.clone(),
+        target_lang: settings.selection_target_lang.clone(),
     };
 
     if let Ok(mut guard) = state.last_selection_event.lock() {

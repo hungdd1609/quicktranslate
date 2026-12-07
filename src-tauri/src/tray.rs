@@ -24,8 +24,10 @@ const ID_QUIT: &str = "tray_quit";
 const ID_SRC_AUTO: &str = "tray_src_auto";
 const SRC_SLOT_PREFIX: &str = "tray_src_slot_";
 const TGT_SLOT_PREFIX: &str = "tray_tgt_slot_";
+const SEL_SLOT_PREFIX: &str = "tray_sel_slot_";
 const ID_MORE_LANGUAGES_SRC: &str = "tray_more_languages_src";
 const ID_MORE_LANGUAGES_TGT: &str = "tray_more_languages_tgt";
+const ID_MORE_LANGUAGES_SEL: &str = "tray_more_languages_sel";
 
 const ID_TONE_NEUTRAL: &str = "tray_tone_neutral";
 const ID_TONE_FORMAL: &str = "tray_tone_formal";
@@ -39,6 +41,8 @@ pub struct TrayMenuHandles {
     src_codes: Mutex<Vec<String>>,
     tgt_slots: Vec<CheckMenuItem<Wry>>,
     tgt_codes: Mutex<Vec<String>>,
+    sel_slots: Vec<CheckMenuItem<Wry>>,
+    sel_codes: Mutex<Vec<String>>,
     tone_neutral: CheckMenuItem<Wry>,
     tone_formal: CheckMenuItem<Wry>,
     tone_casual: CheckMenuItem<Wry>,
@@ -202,7 +206,7 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
     src_items.push(&src_sep);
     src_items.push(&src_more);
 
-    let source_submenu = Submenu::with_items(app, "Input Language", true, &src_items)
+    let source_submenu = Submenu::with_items(app, "Chat Input Language", true, &src_items)
         .map_err(|e| AppError::ConfigError(format!("Tray submenu error: {e}")))?;
 
     let tgt_codes_list =
@@ -238,8 +242,47 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
     tgt_items.push(&tgt_sep);
     tgt_items.push(&tgt_more);
 
-    let target_submenu = Submenu::with_items(app, "Output Language", true, &tgt_items)
+    let target_submenu = Submenu::with_items(app, "Chat Output Language", true, &tgt_items)
         .map_err(|e| AppError::ConfigError(format!("Tray submenu error: {e}")))?;
+
+    let sel_codes_list = tray_display_codes(
+        &initial.recent_languages,
+        Some(initial.selection_target_lang.as_str()),
+    );
+    let mut sel_slots = Vec::with_capacity(sel_codes_list.len());
+    for (idx, code) in sel_codes_list.iter().enumerate() {
+        let item = CheckMenuItem::with_id(
+            app,
+            format!("{SEL_SLOT_PREFIX}{idx}"),
+            format_tray_language_label(code),
+            true,
+            initial.selection_target_lang == *code,
+            None::<&str>,
+        )
+        .map_err(|e| AppError::ConfigError(format!("Tray menu error: {e}")))?;
+        sel_slots.push(item);
+    }
+    let sel_sep = PredefinedMenuItem::separator(app)
+        .map_err(|e| AppError::ConfigError(format!("Tray separator error: {e}")))?;
+    let sel_more = MenuItem::with_id(
+        app,
+        ID_MORE_LANGUAGES_SEL,
+        "More Languages... (Settings)",
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| AppError::ConfigError(format!("Tray menu error: {e}")))?;
+
+    let mut sel_items: Vec<&dyn IsMenuItem<Wry>> = Vec::with_capacity(sel_slots.len() + 2);
+    for slot in &sel_slots {
+        sel_items.push(slot);
+    }
+    sel_items.push(&sel_sep);
+    sel_items.push(&sel_more);
+
+    let selection_submenu =
+        Submenu::with_items(app, "Reading Tooltip Language", true, &sel_items)
+            .map_err(|e| AppError::ConfigError(format!("Tray submenu error: {e}")))?;
 
     let tone_neutral = CheckMenuItem::with_id(
         app,
@@ -296,6 +339,7 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
             &sep1,
             &source_submenu,
             &target_submenu,
+            &selection_submenu,
             &tone_submenu,
             &sep2,
             &open_settings,
@@ -328,6 +372,8 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
         src_codes: Mutex::new(src_codes_list),
         tgt_slots,
         tgt_codes: Mutex::new(tgt_codes_list),
+        sel_slots,
+        sel_codes: Mutex::new(sel_codes_list),
         tone_neutral,
         tone_formal,
         tone_casual,
@@ -379,19 +425,40 @@ pub fn sync_tray_menu(app: &AppHandle, handles: &TrayMenuHandles, settings: &App
         }
     }
 
+    let sel_codes_list = tray_display_codes(
+        &settings.recent_languages,
+        Some(settings.selection_target_lang.as_str()),
+    );
+    if let Ok(mut guard) = handles.sel_codes.lock() {
+        *guard = sel_codes_list.clone();
+    }
+    for (idx, slot) in handles.sel_slots.iter().enumerate() {
+        if let Some(code) = sel_codes_list.get(idx) {
+            let _ = slot.set_text(format_tray_language_label(code));
+            let _ = slot.set_checked(settings.selection_target_lang == *code);
+        }
+    }
+
     let _ = handles.tone_neutral.set_checked(settings.tone == Tone::Neutral);
     let _ = handles.tone_formal.set_checked(settings.tone == Tone::Formal);
     let _ = handles.tone_casual.set_checked(settings.tone == Tone::Casual);
 }
 
-fn lookup_slot_code(app: &AppHandle, is_source: bool, idx: usize) -> Option<String> {
+#[derive(Clone, Copy)]
+enum TrayLangKind {
+    Source,
+    Target,
+    Selection,
+}
+
+fn lookup_slot_code(app: &AppHandle, kind: TrayLangKind, idx: usize) -> Option<String> {
     let state = app.state::<AppState>();
     let guard = state.tray_handles.lock().ok()?;
     let handles = guard.as_ref()?;
-    let codes = if is_source {
-        handles.src_codes.lock().ok()?
-    } else {
-        handles.tgt_codes.lock().ok()?
+    let codes = match kind {
+        TrayLangKind::Source => handles.src_codes.lock().ok()?,
+        TrayLangKind::Target => handles.tgt_codes.lock().ok()?,
+        TrayLangKind::Selection => handles.sel_codes.lock().ok()?,
     };
     codes.get(idx).cloned()
 }
@@ -399,7 +466,7 @@ fn lookup_slot_code(app: &AppHandle, is_source: bool, idx: usize) -> Option<Stri
 fn handle_tray_menu_event(app: &AppHandle, id: &str) {
     let res = if let Some(slot_str) = id.strip_prefix(SRC_SLOT_PREFIX) {
         if let Ok(idx) = slot_str.parse::<usize>() {
-            if let Some(code) = lookup_slot_code(app, true, idx) {
+            if let Some(code) = lookup_slot_code(app, TrayLangKind::Source, idx) {
                 orchestrator::update_settings_from_tray(app, |s| {
                     orchestrator::apply_tray_source_lang(s, &code);
                 })
@@ -411,9 +478,21 @@ fn handle_tray_menu_event(app: &AppHandle, id: &str) {
         }
     } else if let Some(slot_str) = id.strip_prefix(TGT_SLOT_PREFIX) {
         if let Ok(idx) = slot_str.parse::<usize>() {
-            if let Some(code) = lookup_slot_code(app, false, idx) {
+            if let Some(code) = lookup_slot_code(app, TrayLangKind::Target, idx) {
                 orchestrator::update_settings_from_tray(app, |s| {
                     orchestrator::apply_tray_target_lang(s, &code);
+                })
+            } else {
+                Ok(())
+            }
+        } else {
+            Ok(())
+        }
+    } else if let Some(slot_str) = id.strip_prefix(SEL_SLOT_PREFIX) {
+        if let Ok(idx) = slot_str.parse::<usize>() {
+            if let Some(code) = lookup_slot_code(app, TrayLangKind::Selection, idx) {
+                orchestrator::update_settings_from_tray(app, |s| {
+                    orchestrator::apply_tray_selection_target_lang(s, &code);
                 })
             } else {
                 Ok(())
@@ -443,9 +522,10 @@ fn handle_tray_menu_event(app: &AppHandle, id: &str) {
                 orchestrator::show_floating_bar(app, false);
                 Ok(())
             }
-            ID_OPEN_SETTINGS | ID_MORE_LANGUAGES_SRC | ID_MORE_LANGUAGES_TGT => {
-                orchestrator::open_settings_window(app, None)
-            }
+            ID_OPEN_SETTINGS
+            | ID_MORE_LANGUAGES_SRC
+            | ID_MORE_LANGUAGES_TGT
+            | ID_MORE_LANGUAGES_SEL => orchestrator::open_settings_window(app, None),
             ID_QUIT => {
                 app.exit(0);
                 Ok(())

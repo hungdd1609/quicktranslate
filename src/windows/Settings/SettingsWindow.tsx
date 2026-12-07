@@ -486,6 +486,15 @@ export function SettingsWindow() {
       let nextTarget = curTarget;
       let nextRecent = recentBase;
 
+      if (mode === "selection") {
+        const nextSelectionLang = normalizeLanguageCode(pickedCode, false);
+        return {
+          ...prev,
+          selectionTargetLang: nextSelectionLang,
+          recentLanguages: pushRecentLanguage(recentBase, nextSelectionLang),
+        };
+      }
+
       if (mode === "source") {
         nextSource = normalizeLanguageCode(pickedCode, true);
         if (nextSource !== "auto" && nextSource === curTarget) {
@@ -509,7 +518,6 @@ export function SettingsWindow() {
         ...prev,
         sourceLang: nextSource,
         targetLang: nextTarget,
-        selectionTargetLang: nextTarget,
         recentLanguages: nextRecent,
       };
     });
@@ -1223,7 +1231,9 @@ export function SettingsWindow() {
 
               <div className="two-col-grid">
                 <div className="form-field">
-                  <span className="field-label">Default Source Language</span>
+                  <span className="field-label">
+                    Chat Input Language (Ngôn ngữ gõ Chat)
+                  </span>
                   <button
                     type="button"
                     aria-label="Default source language"
@@ -1241,7 +1251,9 @@ export function SettingsWindow() {
                 </div>
 
                 <div className="form-field">
-                  <span className="field-label">Default Target Language</span>
+                  <span className="field-label">
+                    Chat Output Language (Ngôn ngữ đích Chat)
+                  </span>
                   <button
                     type="button"
                     aria-label="Default target language"
@@ -1260,7 +1272,9 @@ export function SettingsWindow() {
                   selectedCode={
                     settingsLangPicker === "source"
                       ? settings.sourceLang
-                      : settings.targetLang
+                      : settingsLangPicker === "selection"
+                        ? settings.selectionTargetLang
+                        : settings.targetLang
                   }
                   recentCodes={
                     settings.recentLanguages ?? DEFAULT_SETTINGS.recentLanguages
@@ -1273,7 +1287,7 @@ export function SettingsWindow() {
 
               <div className="selection-settings-card">
                 <h3 className="subsection-heading">
-                  Mouse Selection Translate (Dịch khi bôi đen bằng chuột)
+                  Dịch Đọc khi bôi đen bằng chuột (Độc lập với Dịch Chat)
                 </h3>
                 <label className="toggle-row">
                   <div>
@@ -1281,9 +1295,8 @@ export function SettingsWindow() {
                       Enable Mouse Selection Tooltip
                     </span>
                     <span className="field-hint">
-                      Show floating translation / dictionary tooltip when
-                      highlighting text with the mouse (single word = dictionary
-                      + usage + examples; phrase/sentence = translated meaning).
+                      Bôi đen từ đơn để tra từ điển (IPA, phát âm, từ loại, cách
+                      dùng, ví dụ) hoặc bôi đen cả câu/đoạn để xem ý nghĩa.
                     </span>
                   </div>
                   <input
@@ -1298,7 +1311,7 @@ export function SettingsWindow() {
 
                 <div className="form-field">
                   <span className="field-label">
-                    Output / Target Language (Ngôn ngữ đầu ra khi bôi đen)
+                    Reading Language (Ngôn ngữ đọc hiểu khi bôi đen)
                   </span>
                   <button
                     type="button"
@@ -1307,13 +1320,16 @@ export function SettingsWindow() {
                     onClick={() => setSettingsLangPicker("selection")}
                   >
                     <span>
-                      {getLanguageOption(settings.targetLang).name}
+                      {getLanguageOption(settings.selectionTargetLang).name}
                     </span>
                     <span aria-hidden="true">▾</span>
                   </button>
                   <span className="field-hint">
-                    <strong>Đầu vào (Input):</strong> Tự động nhận diện (<code>Auto</code>).{" "}
-                    <strong>Đầu ra (Output):</strong> Dùng chung Ngôn ngữ đích (<code>Target Language</code>) của bạn. Nếu văn bản bôi đen trùng với ngôn ngữ đích, app tự đảo sang ngôn ngữ nguồn ({getLanguageOption(settings.sourceLang).name}).
+                    <strong>Đầu vào:</strong> Tự động nhận diện (<code>Auto</code>)
+                    mọi ngoại ngữ bạn bôi đen → <strong>Đầu ra:</strong> Dịch về
+                    ngôn ngữ mẹ đẻ để đọc hiểu (mặc định{" "}
+                    <code>Vietnamese</code>), tách biệt hoàn toàn với ngôn ngữ
+                    Dịch Chat ở trên.
                   </span>
                 </div>
               </div>

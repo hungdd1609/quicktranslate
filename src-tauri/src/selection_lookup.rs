@@ -102,20 +102,14 @@ fn normalize_detected_lang(raw: &str) -> String {
     normalize_source_lang(base)
 }
 
-/// Automatically flips target language when detected source language matches the requested target.
-pub fn resolve_effective_target_lang(
-    detected_src: &str,
-    requested_target: &str,
-    settings_target_lang: &str,
-) -> String {
+/// Automatically flips target language when detected source language matches the reading target,
+/// staying 100% independent from Chat `sourceLang` / `targetLang`.
+pub fn resolve_effective_target_lang(detected_src: &str, requested_target: &str) -> String {
     let detected = normalize_detected_lang(detected_src);
     let requested = normalize_target_lang(requested_target);
-    let preferred = normalize_target_lang(settings_target_lang);
 
     if detected != "auto" && detected.eq_ignore_ascii_case(&requested) {
-        if !preferred.eq_ignore_ascii_case(&detected) {
-            preferred
-        } else if detected.eq_ignore_ascii_case("en") {
+        if detected.eq_ignore_ascii_case("en") {
             "vi".to_string()
         } else {
             "en".to_string()
@@ -898,7 +892,6 @@ pub async fn lookup_selection_with_endpoints(
                     dict_base_url,
                     &word,
                     &requested_target,
-                    &settings.source_lang,
                 )
                 .await?
             }
@@ -927,11 +920,8 @@ pub async fn lookup_selection_with_endpoints(
                     false,
                 )
                 .await?;
-                let effective_target = resolve_effective_target_lang(
-                    &parsed.detected_source_lang,
-                    &requested_target,
-                    &settings.source_lang,
-                );
+                let effective_target =
+                    resolve_effective_target_lang(&parsed.detected_source_lang, &requested_target);
                 if effective_target != requested_target {
                     parsed = query_google_free_raw(
                         http_client,
@@ -960,7 +950,7 @@ pub async fn lookup_selection_with_endpoints(
                 let effective_target = if requested_target == "vi"
                     && contains_vietnamese_diacritics(trimmed)
                 {
-                    resolve_effective_target_lang("vi", &requested_target, &settings.source_lang)
+                    resolve_effective_target_lang("vi", &requested_target)
                 } else {
                     requested_target
                 };
@@ -1024,16 +1014,12 @@ async fn lookup_word_google_free(
     dict_base_url: &str,
     word: &str,
     requested_target: &str,
-    settings_target_lang: &str,
 ) -> Result<SelectionLookupResult, AppError> {
     let mut dict_res =
         query_google_free_raw(http_client, google_base_url, word, requested_target, true).await?;
 
-    let effective_target = resolve_effective_target_lang(
-        &dict_res.detected_source_lang,
-        requested_target,
-        settings_target_lang,
-    );
+    let effective_target =
+        resolve_effective_target_lang(&dict_res.detected_source_lang, requested_target);
     if effective_target != requested_target {
         dict_res =
             query_google_free_raw(http_client, google_base_url, word, &effective_target, true)
@@ -1077,8 +1063,7 @@ async fn lookup_word_llm(
     word: &str,
     requested_target: &str,
 ) -> Result<SelectionLookupResult, AppError> {
-    let fallback_target =
-        resolve_effective_target_lang(requested_target, requested_target, &settings.source_lang);
+    let fallback_target = resolve_effective_target_lang(requested_target, requested_target);
     let target_name = language_english_name(requested_target);
     let fallback_name = language_english_name(&fallback_target);
 
@@ -1159,7 +1144,6 @@ async fn lookup_word_llm(
         dict_base_url,
         word,
         requested_target,
-        &settings.source_lang,
     )
     .await
     {
@@ -1225,14 +1209,10 @@ mod tests {
 
     #[test]
     fn resolve_effective_target_lang_auto_flips_matching_languages() {
-        // Highlighted Vietnamese while selectionTargetLang == "vi" -> flips to settings.target_lang ("en")
-        assert_eq!(resolve_effective_target_lang("vi", "vi", "en"), "en");
-        // Highlighted English while selectionTargetLang == "en" and settings.target_lang == "vi" -> flips to "vi"
-        assert_eq!(resolve_effective_target_lang("en-US", "en", "vi"), "vi");
-        // Both selectionTargetLang and settings.target_lang are "vi" -> flips to "en"
-        assert_eq!(resolve_effective_target_lang("vi", "vi", "vi"), "en");
-        // Normal English -> Vietnamese
-        assert_eq!(resolve_effective_target_lang("en", "vi", "en"), "vi");
+        assert_eq!(resolve_effective_target_lang("vi", "vi"), "en");
+        assert_eq!(resolve_effective_target_lang("en-US", "en"), "vi");
+        assert_eq!(resolve_effective_target_lang("en", "vi"), "vi");
+        assert_eq!(resolve_effective_target_lang("id", "vi"), "vi");
     }
 
     #[tokio::test]
