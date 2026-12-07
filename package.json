@@ -7,7 +7,7 @@
   "scripts": {
     "postinstall": "node -e \"const fs=require('fs'),p=require('path');const src=p.join('node_modules','@xenova','transformers','dist');const dst=p.join('public','ort-wasm');if(fs.existsSync(src)){fs.mkdirSync(dst,{recursive:true});for(const f of ['ort-wasm-simd.wasm','ort-wasm.wasm']){if(fs.existsSync(p.join(src,f)))fs.copyFileSync(p.join(src,f),p.join(dst,f));}}\"",
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && node scripts/prepare_and_verify_dist.mjs pre && vite build --emptyOutDir false && node scripts/prepare_and_verify_dist.mjs post",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
