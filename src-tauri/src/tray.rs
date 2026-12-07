@@ -16,6 +16,7 @@ const TRAY_ID: &str = "quicktranslate-tray";
 const TRAY_LANG_SLOT_COUNT: usize = 6;
 
 const ID_TOGGLE_AUTO_INTERCEPT: &str = "tray_toggle_auto_intercept";
+const ID_SELECTION_TRANSLATE: &str = "tray_selection_translate";
 const ID_OPEN_BAR: &str = "tray_open_bar";
 const ID_OPEN_SETTINGS: &str = "tray_open_settings";
 const ID_QUIT: &str = "tray_quit";
@@ -32,6 +33,7 @@ const ID_TONE_CASUAL: &str = "tray_tone_casual";
 
 pub struct TrayMenuHandles {
     toggle_auto_intercept: MenuItem<Wry>,
+    selection_translate: CheckMenuItem<Wry>,
     src_auto: CheckMenuItem<Wry>,
     src_slots: Vec<CheckMenuItem<Wry>>,
     src_codes: Mutex<Vec<String>>,
@@ -137,6 +139,16 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
         ID_TOGGLE_AUTO_INTERCEPT,
         auto_mode_menu_label(initial.auto_intercept_enabled, &initial.toggle_mode_hotkey),
         true,
+        None::<&str>,
+    )
+    .map_err(|e| AppError::ConfigError(format!("Tray menu error: {e}")))?;
+
+    let selection_translate = CheckMenuItem::with_id(
+        app,
+        ID_SELECTION_TRANSLATE,
+        "Mouse Selection Tooltip (Highlight to Translate)",
+        true,
+        initial.selection_translate_enabled,
         None::<&str>,
     )
     .map_err(|e| AppError::ConfigError(format!("Tray menu error: {e}")))?;
@@ -279,6 +291,7 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
         app,
         &[
             &toggle_auto_intercept,
+            &selection_translate,
             &open_bar,
             &sep1,
             &source_submenu,
@@ -309,6 +322,7 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
 
     Ok(TrayMenuHandles {
         toggle_auto_intercept,
+        selection_translate,
         src_auto,
         src_slots,
         src_codes: Mutex::new(src_codes_list),
@@ -330,6 +344,10 @@ pub fn sync_tray_menu(app: &AppHandle, handles: &TrayMenuHandles, settings: &App
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         set_macos_tray_title(&tray, settings.auto_intercept_enabled);
     }
+
+    let _ = handles
+        .selection_translate
+        .set_checked(settings.selection_translate_enabled);
 
     let _ = handles
         .src_auto
@@ -412,6 +430,14 @@ fn handle_tray_menu_event(app: &AppHandle, id: &str) {
                     .map(|s| s.auto_intercept_enabled)
                     .unwrap_or(true);
                 orchestrator::set_auto_intercept(app, !current).map(|_| ())
+            }
+            ID_SELECTION_TRANSLATE => {
+                let current = app
+                    .state::<AppState>()
+                    .current_settings()
+                    .map(|s| s.selection_translate_enabled)
+                    .unwrap_or(true);
+                orchestrator::set_selection_translate(app, !current).map(|_| ())
             }
             ID_OPEN_BAR => {
                 orchestrator::show_floating_bar(app, false);

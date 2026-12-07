@@ -163,3 +163,16 @@ pub fn activate_own_window(window: &tauri::WebviewWindow) {
     }
     let _ = window.set_focus();
 }
+
+/// Shows a floating tooltip window WITHOUT activating QuickTranslate or stealing
+/// keyboard focus from the user's current browser/editor.
+pub fn show_non_activating_window(window: &tauri::WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    {
+        macos::show_non_activating_macos_window(window);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window.show();
+    }
+}

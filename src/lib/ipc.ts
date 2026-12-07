@@ -17,13 +17,19 @@ import {
   type KeyStatus,
   type OsPermissionStatus,
   type ProviderKind,
+  type SelectionEventPayload,
+  type SelectionLookupRequest,
+  type SelectionLookupResult,
   type SessionOpenedPayload,
   type TranslatePreviewRequest,
   type TranslateResult,
   type WindowPosition,
 } from "./types";
 
-export type AppWindowLabel = "floating-bar" | "settings";
+export type AppWindowLabel =
+  | "floating-bar"
+  | "settings"
+  | "selection-tooltip";
 export type SettingsTab =
   | "provider"
   | "shortcuts"
@@ -42,11 +48,17 @@ export function getWindowLabel(): AppWindowLabel {
     if (paramWindow === "settings") {
       return "settings";
     }
+    if (paramWindow === "selection-tooltip") {
+      return "selection-tooltip";
+    }
     if (paramWindow === "floating-bar") {
       return "floating-bar";
     }
     if (window.location.hash === "#settings") {
       return "settings";
+    }
+    if (window.location.hash === "#selection-tooltip") {
+      return "selection-tooltip";
     }
     if (window.location.hash === "#floating-bar") {
       return "floating-bar";
@@ -58,6 +70,9 @@ export function getWindowLabel(): AppWindowLabel {
       const label = getCurrentWindow().label;
       if (label === "settings") {
         return "settings";
+      }
+      if (label === "selection-tooltip") {
+        return "selection-tooltip";
       }
     } catch {
       // Fallback to floating-bar if window metadata is unavailable
@@ -479,6 +494,92 @@ export async function onOfflinePacksChanged(
   });
 }
 
+export async function lookupSelection(
+  req: SelectionLookupRequest
+): Promise<SelectionLookupResult> {
+  if (!isTauriRuntime()) {
+    const isSingleWord = req.text.trim().split(/\s+/).length === 1;
+    return {
+      mode: isSingleWord ? "dictionary" : "sentence",
+      sourceText: req.text,
+      detectedSourceLang: "en",
+      targetLang: req.targetLang,
+      primaryTranslation: `[${req.targetLang}] ${req.text}`,
+      phonetic: isSingleWord ? "/ˈsɑːmpəl/" : null,
+      audioUrl: null,
+      entries: isSingleWord
+        ? [
+            {
+              partOfSpeech: "noun",
+              meanings: [`[${req.targetLang}] ${req.text}`],
+              usageNote: "Commonly used in everyday communication.",
+            },
+          ]
+        : [],
+      examples: isSingleWord
+        ? [
+            {
+              source: `This is an example with ${req.text}.`,
+              translation: `Đây là ví dụ với ${req.text}.`,
+            },
+          ]
+        : [],
+      provider: mockSettings.activeProvider,
+      latencyMs: 65,
+    };
+  }
+  return invoke<SelectionLookupResult>("lookup_selection", { req });
+}
+
+export async function getLastSelectionEvent(): Promise<SelectionEventPayload | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  return invoke<SelectionEventPayload | null>("get_last_selection_event");
+}
+
+export async function dismissSelectionTooltip(): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  return invoke<void>("dismiss_selection_tooltip");
+}
+
+export async function setSelectionTranslate(
+  enabled: boolean
+): Promise<AppSettings> {
+  if (!isTauriRuntime()) {
+    mockSettings = { ...mockSettings, selectionTranslateEnabled: enabled };
+    return { ...mockSettings };
+  }
+  return invoke<AppSettings>("set_selection_translate", { enabled });
+}
+
+export async function setSelectionTooltipSize(
+  width: number,
+  height: number
+): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  try {
+    await invoke<void>("set_selection_tooltip_size", { width, height });
+  } catch {
+    // Gracefully ignore resize failures
+  }
+}
+
+export async function onSelectionTriggered(
+  handler: (payload: SelectionEventPayload) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<SelectionEventPayload>("qt://selection-triggered", (e) => {
+    handler(e.payload);
+  });
+}
+
 export function parseIpcError(err: unknown): IpcErrorPayload {
   if (typeof err === "object" && err !== null) {
     const record = err as Record<string, unknown>;
@@ -539,6 +640,7 @@ export function isNetworkOrTimeoutError(code: string): boolean {
   const normalized = code.toUpperCase();
   return (
     normalized === "NETWORK_UNAVAILABLE" ||
+    normalized === "NETWORK_ERROR" ||
     normalized === "TIMEOUT" ||
     normalized === "NETWORKUNAVAILABLE"
   );

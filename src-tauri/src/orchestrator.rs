@@ -1,8 +1,9 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition};
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition};
 use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tokio_util::sync::CancellationToken;
@@ -14,8 +15,9 @@ use crate::clipboard_guard::{
 };
 use crate::config::{
     AppSettings, CommitOutcome, CommitRequest, HistoryItem, HistoryStore, KeyStatus,
-    ProviderKind, SessionOpenedPayload, SettingsRepository, Tone, TranslatePreviewRequest,
-    TranslateResult, WindowPosition,
+    ProviderKind, SelectionEventPayload, SelectionLookupRequest, SelectionLookupResult,
+    SessionOpenedPayload, SettingsRepository, Tone, TranslatePreviewRequest, TranslateResult,
+    WindowPosition,
 };
 use crate::error::AppError;
 use crate::input_watcher::InputWatcherState;
@@ -26,6 +28,7 @@ use crate::language_catalog::{
 use crate::offline::{OfflineDownloadProgress, OfflineModelManager, OfflinePackStatus};
 use crate::os_focus::{self, TargetWindowHandle};
 use crate::secrets::SecretManager;
+use crate::selection_lookup;
 use crate::telemetry::SecretText;
 use crate::translator::{
     build_http_client, build_translator_for_provider, execute_translation, TranslateRequest,
@@ -38,6 +41,7 @@ pub const EVENT_OPEN_SETTINGS_TAB: &str = "qt://open-settings-tab";
 pub const EVENT_APPEND_CAPTURED_TEXT: &str = "qt://append-captured-text";
 pub const EVENT_OFFLINE_DOWNLOAD_PROGRESS: &str = "qt://offline-download-progress";
 pub const EVENT_OFFLINE_PACKS_CHANGED: &str = "qt://offline-packs-changed";
+pub const EVENT_SELECTION_TRIGGERED: &str = "qt://selection-triggered";
 
 pub struct AppState {
     pub settings_repo: SettingsRepository,
@@ -51,6 +55,9 @@ pub struct AppState {
     pub active_toggle_hotkey: Mutex<Option<String>>,
     pub pre_expand_position: Mutex<Option<WindowPosition>>,
     pub tray_handles: Mutex<Option<TrayMenuHandles>>,
+    pub last_selection_event: Mutex<Option<SelectionEventPayload>>,
+    pub selection_request_counter: AtomicU64,
+    pub selection_anchor: Mutex<Option<(f64, f64)>>,
     pub input_watcher: Arc<InputWatcherState>,
     pub http_client: reqwest::Client,
 }
@@ -68,7 +75,10 @@ impl AppState {
         });
 
         let http_client = build_http_client(false, true)?;
-        let input_watcher = InputWatcherState::new(loaded_settings.auto_intercept_enabled);
+        let input_watcher = InputWatcherState::new(
+            loaded_settings.auto_intercept_enabled,
+            loaded_settings.selection_translate_enabled,
+        );
         let offline_manager = OfflineModelManager::new(models_dir)?;
 
         Ok(Self {
@@ -83,6 +93,9 @@ impl AppState {
             active_toggle_hotkey: Mutex::new(None),
             pre_expand_position: Mutex::new(None),
             tray_handles: Mutex::new(None),
+            last_selection_event: Mutex::new(None),
+            selection_request_counter: AtomicU64::new(0),
+            selection_anchor: Mutex::new(None),
             input_watcher,
             http_client,
         })
@@ -535,6 +548,9 @@ pub fn save_settings(app: &AppHandle, new_settings: AppSettings) -> Result<AppSe
     }
 
     state.input_watcher.set_enabled(saved.auto_intercept_enabled);
+    state
+        .input_watcher
+        .set_selection_enabled(saved.selection_translate_enabled);
 
     {
         let mut guard = state
@@ -542,6 +558,10 @@ pub fn save_settings(app: &AppHandle, new_settings: AppSettings) -> Result<AppSe
             .write()
             .map_err(|_| AppError::ConfigError("Settings lock poisoned.".into()))?;
         *guard = saved.clone();
+    }
+
+    if !saved.selection_translate_enabled {
+        dismiss_selection_tooltip(app);
     }
 
     if let Ok(guard) = state.tray_handles.lock() {
@@ -863,6 +883,189 @@ pub fn cancel_session(app: &AppHandle) {
     if let Some(ref handle) = target {
         let _ = os_focus::restore_target_window(handle);
     }
+}
+
+const TOOLTIP_DEFAULT_WIDTH: f64 = 380.0;
+const TOOLTIP_DEFAULT_HEIGHT: f64 = 135.0;
+
+fn resolve_logical_cursor(
+    app: &AppHandle,
+    cursor_pt: Option<(f64, f64)>,
+) -> Option<(f64, f64)> {
+    if let Some(pt) = cursor_pt {
+        return Some(pt);
+    }
+    let cursor = app.cursor_position().ok()?;
+    let monitors = app.available_monitors().unwrap_or_default();
+    let scale = monitors
+        .iter()
+        .find(|m| {
+            let p = m.position();
+            let s = m.size();
+            cursor.x >= p.x as f64
+                && cursor.x < (p.x + s.width as i32) as f64
+                && cursor.y >= p.y as f64
+                && cursor.y < (p.y + s.height as i32) as f64
+        })
+        .map(|m| m.scale_factor())
+        .or_else(|| app.primary_monitor().ok().flatten().map(|m| m.scale_factor()))
+        .unwrap_or(1.0);
+    Some((cursor.x / scale, cursor.y / scale))
+}
+
+fn position_tooltip_near_anchor(
+    app: &AppHandle,
+    window: &tauri::WebviewWindow,
+    anchor: (f64, f64),
+    width: f64,
+    height: f64,
+) {
+    let (ax, ay) = anchor;
+    let monitors = app.available_monitors().unwrap_or_default();
+    let matched_monitor = monitors
+        .iter()
+        .find(|m| {
+            let scale = m.scale_factor().max(0.5);
+            let p = m.position();
+            let s = m.size();
+            let mx = p.x as f64 / scale;
+            let my = p.y as f64 / scale;
+            let mw = s.width as f64 / scale;
+            let mh = s.height as f64 / scale;
+            ax >= mx && ax < mx + mw && ay >= my && ay < my + mh
+        })
+        .cloned()
+        .or_else(|| window.current_monitor().ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten());
+
+    if let Some(monitor) = matched_monitor {
+        let scale = monitor.scale_factor().max(0.5);
+        let p = monitor.position();
+        let s = monitor.size();
+        let mx = p.x as f64 / scale;
+        let my = p.y as f64 / scale;
+        let mw = s.width as f64 / scale;
+        let mh = s.height as f64 / scale;
+
+        let min_x = mx + 12.0;
+        let max_x = (mx + mw - width - 12.0).max(min_x);
+        let min_y = my + 24.0;
+        let max_y = (my + mh - height - 12.0).max(min_y);
+
+        let desired_x = (ax - (width / 2.0)).clamp(min_x, max_x);
+        let below_y = ay + 14.0;
+        let desired_y = if below_y <= max_y {
+            below_y
+        } else {
+            (ay - height - 14.0).clamp(min_y, max_y)
+        };
+
+        let _ = window.set_position(LogicalPosition::new(desired_x, desired_y));
+    } else {
+        let _ = window.set_position(LogicalPosition::new(
+            (ax - width / 2.0).max(12.0),
+            ay + 14.0,
+        ));
+    }
+}
+
+pub fn open_selection_tooltip(app: &AppHandle, text: String, cursor_pt: Option<(f64, f64)>) {
+    let state = app.state::<AppState>();
+    let Ok(settings) = state.current_settings() else {
+        return;
+    };
+    if !settings.selection_translate_enabled {
+        return;
+    }
+
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 4000 {
+        return;
+    }
+
+    let request_id = state
+        .selection_request_counter
+        .fetch_add(1, Ordering::Relaxed)
+        + 1;
+
+    let payload = SelectionEventPayload {
+        request_id,
+        text: trimmed.to_string(),
+        target_lang: settings.selection_target_lang.clone(),
+    };
+
+    if let Ok(mut guard) = state.last_selection_event.lock() {
+        *guard = Some(payload.clone());
+    }
+
+    let anchor = resolve_logical_cursor(app, cursor_pt).unwrap_or((300.0, 200.0));
+    if let Ok(mut guard) = state.selection_anchor.lock() {
+        *guard = Some(anchor);
+    }
+
+    if let Some(window) = app.get_webview_window("selection-tooltip") {
+        let _ = window.set_size(LogicalSize::new(TOOLTIP_DEFAULT_WIDTH, TOOLTIP_DEFAULT_HEIGHT));
+        position_tooltip_near_anchor(
+            app,
+            &window,
+            anchor,
+            TOOLTIP_DEFAULT_WIDTH,
+            TOOLTIP_DEFAULT_HEIGHT,
+        );
+        os_focus::show_non_activating_window(&window);
+    }
+
+    state.input_watcher.set_selection_tooltip_visible(true);
+    let _ = app.emit(EVENT_SELECTION_TRIGGERED, &payload);
+}
+
+pub fn dismiss_selection_tooltip(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.input_watcher.set_selection_tooltip_visible(false);
+    if let Some(window) = app.get_webview_window("selection-tooltip") {
+        let _ = window.hide();
+    }
+}
+
+pub fn resize_selection_tooltip(app: &AppHandle, width: f64, height: f64) -> Result<(), AppError> {
+    let state = app.state::<AppState>();
+    let Some(window) = app.get_webview_window("selection-tooltip") else {
+        return Ok(());
+    };
+    let w = width.clamp(280.0, 480.0);
+    let h = height.clamp(90.0, 520.0);
+    let _ = window.set_size(LogicalSize::new(w, h));
+    if let Ok(guard) = state.selection_anchor.lock() {
+        if let Some(anchor) = *guard {
+            position_tooltip_near_anchor(app, &window, anchor, w, h);
+        }
+    }
+    Ok(())
+}
+
+pub fn set_selection_translate(app: &AppHandle, enabled: bool) -> Result<AppSettings, AppError> {
+    let state = app.state::<AppState>();
+    let mut next = state.current_settings()?;
+    next.selection_translate_enabled = enabled;
+    save_settings(app, next)
+}
+
+pub fn get_last_selection_event(state: &AppState) -> Option<SelectionEventPayload> {
+    state
+        .last_selection_event
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
+pub async fn lookup_selection(
+    app: &AppHandle,
+    req: SelectionLookupRequest,
+) -> Result<SelectionLookupResult, AppError> {
+    let state = app.state::<AppState>();
+    let settings = state.current_settings()?;
+    selection_lookup::lookup_selection(req, &settings, &state.secret_manager, &state.http_client)
+        .await
 }
 
 fn record_commit_history(store: &HistoryStore, history_enabled: bool, req: &CommitRequest) {

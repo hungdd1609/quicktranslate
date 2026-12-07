@@ -11,6 +11,7 @@ use crate::language_catalog::{
     normalize_target_lang, AUTO_CODE,
 };
 
+pub const CURRENT_SCHEMA_VERSION: u32 = 5;
 pub const MAX_HISTORY_ITEMS: usize = 20;
 pub const DEFAULT_MAX_INPUT_CHARS: usize = 5000;
 
@@ -98,6 +99,10 @@ fn default_toggle_mode_hotkey() -> String {
     "CommandOrControl+;".to_string()
 }
 
+fn default_selection_target_lang() -> String {
+    "vi".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
@@ -107,6 +112,10 @@ pub struct AppSettings {
     pub toggle_mode_hotkey: String,
     #[serde(default = "default_true")]
     pub auto_intercept_enabled: bool,
+    #[serde(default = "default_true")]
+    pub selection_translate_enabled: bool,
+    #[serde(default = "default_selection_target_lang")]
+    pub selection_target_lang: String,
     #[serde(default = "default_true")]
     pub offline_fallback_enabled: bool,
     pub source_lang: SourceLanguage,
@@ -128,10 +137,12 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            schema_version: 4,
+            schema_version: CURRENT_SCHEMA_VERSION,
             hotkey: "CommandOrControl+Alt+T".to_string(),
             toggle_mode_hotkey: default_toggle_mode_hotkey(),
             auto_intercept_enabled: true,
+            selection_translate_enabled: true,
+            selection_target_lang: default_selection_target_lang(),
             offline_fallback_enabled: true,
             source_lang: "vi".to_string(),
             target_lang: "en".to_string(),
@@ -157,12 +168,75 @@ pub struct SessionOpenedPayload {
     pub initial_text: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DictionaryPosEntry {
+    pub part_of_speech: String,
+    pub meanings: Vec<String>,
+    pub usage_note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DictionaryExample {
+    pub source: String,
+    pub translation: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectionLookupRequest {
+    pub text: String,
+    pub target_lang: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectionLookupResult {
+    pub mode: String,
+    pub source_text: String,
+    pub detected_source_lang: String,
+    pub target_lang: String,
+    pub primary_translation: String,
+    pub phonetic: Option<String>,
+    pub audio_url: Option<String>,
+    pub entries: Vec<DictionaryPosEntry>,
+    pub examples: Vec<DictionaryExample>,
+    pub provider: ProviderKind,
+    pub latency_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectionEventPayload {
+    pub text: String,
+    pub target_lang: String,
+    pub request_id: u64,
+}
+
 impl AppSettings {
+    /// Alias for `normalized()` used by validation callers.
+    pub fn validated(self) -> Self {
+        self.normalized()
+    }
+
     /// Normalizes numeric bounds and whitespace without altering user intent.
     pub fn normalized(mut self) -> Self {
-        if self.schema_version < 4 {
-            self.schema_version = 4;
+        if self.schema_version < CURRENT_SCHEMA_VERSION {
+            self.schema_version = CURRENT_SCHEMA_VERSION;
         }
+        let trimmed_sel = self.selection_target_lang.trim();
+        self.selection_target_lang =
+            if trimmed_sel.is_empty() || trimmed_sel.eq_ignore_ascii_case("auto") {
+                default_selection_target_lang()
+            } else {
+                let norm = normalize_target_lang(trimmed_sel);
+                if norm == "en" && !trimmed_sel.eq_ignore_ascii_case("en") {
+                    default_selection_target_lang()
+                } else {
+                    norm
+                }
+            };
         if self.hotkey.trim().is_empty() {
             self.hotkey = AppSettings::default().hotkey;
         } else {
@@ -458,8 +532,10 @@ mod tests {
         let loaded = repo.load().expect("load default settings");
 
         assert_eq!(loaded, AppSettings::default());
-        assert_eq!(loaded.schema_version, 4);
+        assert_eq!(loaded.schema_version, 5);
         assert!(loaded.auto_intercept_enabled);
+        assert!(loaded.selection_translate_enabled);
+        assert_eq!(loaded.selection_target_lang, "vi");
         assert!(loaded.offline_fallback_enabled);
         assert_eq!(loaded.active_provider, ProviderKind::GoogleFree);
         assert!(!loaded.history_enabled);
@@ -485,6 +561,8 @@ mod tests {
             hotkey: "CommandOrControl+Shift+Space".to_string(),
             toggle_mode_hotkey: "CommandOrControl+'".to_string(),
             auto_intercept_enabled: false,
+            selection_translate_enabled: false,
+            selection_target_lang: "ja".to_string(),
             offline_fallback_enabled: false,
             source_lang: "auto".to_string(),
             target_lang: "tet".to_string(),
@@ -511,7 +589,7 @@ mod tests {
             floating_bar_position: Some(WindowPosition { x: 120, y: 420 }),
             history_enabled: true,
             auto_start_enabled: true,
-            schema_version: 4,
+            schema_version: 5,
         };
 
         let saved = repo.save(&updated).expect("save settings");
@@ -519,6 +597,8 @@ mod tests {
 
         let raw = fs::read_to_string(&path).expect("read json");
         assert!(raw.contains("\"autoInterceptEnabled\""));
+        assert!(raw.contains("\"selectionTranslateEnabled\""));
+        assert!(raw.contains("\"selectionTargetLang\""));
         assert!(raw.contains("\"offlineFallbackEnabled\""));
         assert!(raw.contains("\"sourceLang\""));
         assert!(raw.contains("\"targetLang\""));
@@ -560,10 +640,12 @@ mod tests {
 
         let repo = SettingsRepository::new(settings_path);
         let migrated = repo.load().expect("load legacy settings");
-        assert_eq!(migrated.schema_version, 4);
+        assert_eq!(migrated.schema_version, 5);
         assert_eq!(migrated.source_lang, "vi");
         assert_eq!(migrated.target_lang, "tet");
         assert!(migrated.auto_intercept_enabled);
+        assert!(migrated.selection_translate_enabled);
+        assert_eq!(migrated.selection_target_lang, "vi");
         assert!(migrated.offline_fallback_enabled);
         assert_eq!(migrated.recent_languages, default_recent_languages());
 
@@ -588,6 +670,52 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].source_lang, "auto");
         assert_eq!(items[0].target_lang, "tet");
+    }
+
+    #[test]
+    fn v4_settings_json_migrates_to_v5_and_normalizes_selection_target() {
+        let dir = tempdir().expect("tempdir");
+        let settings_path = dir.path().join("settings.json");
+
+        fs::write(
+            &settings_path,
+            r#"{
+              "schemaVersion": 4,
+              "hotkey": "CommandOrControl+Alt+T",
+              "toggleModeHotkey": "CommandOrControl+;",
+              "autoInterceptEnabled": true,
+              "offlineFallbackEnabled": true,
+              "sourceLang": "vi",
+              "targetLang": "en",
+              "recentLanguages": ["vi", "en"],
+              "tone": "Neutral",
+              "livePreviewEnabled": true,
+              "livePreviewDebounceMs": 350,
+              "maxInputChars": 5000,
+              "activeProvider": "GoogleFree",
+              "gemini": { "model": "gemini-2.5-flash" },
+              "openaiCompat": { "baseUrl": "https://api.openai.com/v1", "model": "gpt-4o-mini" },
+              "floatingBarPosition": null,
+              "historyEnabled": false,
+              "autoStartEnabled": false
+            }"#,
+        )
+        .expect("write v4 settings");
+
+        let repo = SettingsRepository::new(settings_path);
+        let migrated = repo.load().expect("load v4 settings");
+        assert_eq!(migrated.schema_version, 5);
+        assert!(migrated.selection_translate_enabled);
+        assert_eq!(migrated.selection_target_lang, "vi");
+
+        // Auto / invalid selectionTargetLang falls back to "vi"
+        let mut invalid = migrated.clone();
+        invalid.selection_target_lang = "auto".to_string();
+        assert_eq!(invalid.validated().selection_target_lang, "vi");
+
+        let mut bad = migrated;
+        bad.selection_target_lang = "xx-bad".to_string();
+        assert_eq!(bad.validated().selection_target_lang, "vi");
     }
 
     fn make_history_item(idx: usize) -> HistoryItem {

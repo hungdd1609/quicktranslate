@@ -16,6 +16,7 @@ vi.mock("../../lib/ipc", async () => {
     getKeyStatus: vi.fn(),
     setApiKey: vi.fn(),
     deleteApiKey: vi.fn(),
+    setSelectionTranslate: vi.fn(),
     testProviderConnection: vi.fn(),
     getHistory: vi.fn(),
     clearHistory: vi.fn(),
@@ -43,6 +44,10 @@ describe("SettingsWindow", () => {
     offlineProgressHandler = null;
     vi.mocked(ipc.getSettings).mockResolvedValue({ ...DEFAULT_SETTINGS });
     vi.mocked(ipc.saveSettings).mockImplementation(async (s) => s);
+    vi.mocked(ipc.setSelectionTranslate).mockImplementation(async (enabled) => ({
+      ...DEFAULT_SETTINGS,
+      selectionTranslateEnabled: enabled,
+    }));
     vi.mocked(ipc.getKeyStatus).mockImplementation(async (provider) => {
       if (provider === "GoogleFree") {
         return {
@@ -568,6 +573,42 @@ describe("SettingsWindow", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     await waitFor(() => {
       expect(ipc.deleteOfflinePack).toHaveBeenCalledWith("ja");
+    });
+  });
+
+  it("v0.5.0: configures Mouse Selection Translate toggle and selectionTargetLang in Shortcuts & Behavior", async () => {
+    render(<SettingsWindow />);
+    await waitFor(() => expect(ipc.getSettings).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole("tab", { name: "Shortcuts & Behavior" }));
+
+    const toggle = screen.getByLabelText(
+      "Enable mouse selection translate"
+    ) as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
+
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(ipc.setSelectionTranslate).toHaveBeenCalledWith(false);
+    });
+
+    const langBtn = screen.getByLabelText("Tooltip translation language");
+    expect(langBtn).toHaveTextContent("Vietnamese");
+
+    fireEvent.click(langBtn);
+    fireEvent.change(screen.getByLabelText("Search languages"), {
+      target: { value: "Japanese" },
+    });
+    fireEvent.click(screen.getByRole("option", { name: /Japanese/i }));
+    expect(langBtn).toHaveTextContent("Japanese");
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Preferences" }));
+    await waitFor(() => {
+      expect(ipc.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          selectionTargetLang: "ja",
+        })
+      );
     });
   });
 });

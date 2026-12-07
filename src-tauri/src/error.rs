@@ -49,6 +49,9 @@ pub enum AppError {
 
     #[error("{0}")]
     FocusOrPasteError(String),
+
+    #[error("Offline neural translation runs in the frontend runtime.")]
+    OfflineFrontendRequired,
 }
 
 impl AppError {
@@ -69,6 +72,7 @@ impl AppError {
             Self::ConfigError(_) => "CONFIG_ERROR",
             Self::SecretStoreError(_) => "SECRET_STORE_ERROR",
             Self::FocusOrPasteError(_) => "FOCUS_OR_PASTE_ERROR",
+            Self::OfflineFrontendRequired => "OFFLINE_FRONTEND_REQUIRED",
         }
     }
 
@@ -143,6 +147,10 @@ mod tests {
             (
                 AppError::FocusOrPasteError("Focus lost".into()),
                 "FOCUS_OR_PASTE_ERROR",
+            ),
+            (
+                AppError::OfflineFrontendRequired,
+                "OFFLINE_FRONTEND_REQUIRED",
             ),
         ];
 

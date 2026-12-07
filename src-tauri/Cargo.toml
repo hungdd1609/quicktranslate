@@ -1,6 +1,6 @@
 [package]
 name = "quicktranslate"
-version = "0.4.0"
+version = "0.5.0"
 description = "Gboard-style Floating Translate Bar for Windows and macOS"
 authors = ["QuickTranslate Team"]
 edition = "2021"

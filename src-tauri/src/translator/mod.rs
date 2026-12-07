@@ -87,10 +87,26 @@ pub(crate) fn has_ephemeral_ide_proxy() -> bool {
 /// Builds a hardened `reqwest::Client` that never follows HTTP redirects (`Policy::none()`)
 /// so an `https://` provider cannot redirect to `http://` or internal SSRF targets.
 pub fn build_http_client(no_proxy: bool, https_only: bool) -> Result<reqwest::Client, AppError> {
+    build_http_client_inner(None, no_proxy, https_only)
+}
+
+/// Builds a hardened `reqwest::Client` with an explicit request timeout.
+pub fn build_http_client_with_timeout(timeout: Duration) -> Result<reqwest::Client, AppError> {
+    build_http_client_inner(Some(timeout), false, true)
+}
+
+pub(crate) fn build_http_client_inner(
+    timeout: Option<Duration>,
+    no_proxy: bool,
+    https_only: bool,
+) -> Result<reqwest::Client, AppError> {
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .tcp_keepalive(Duration::from_secs(30))
         .https_only(https_only);
+    if let Some(t) = timeout {
+        builder = builder.timeout(t);
+    }
     if no_proxy || has_ephemeral_ide_proxy() {
         builder = builder.no_proxy();
     }

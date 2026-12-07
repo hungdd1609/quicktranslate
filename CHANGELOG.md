@@ -2,6 +2,14 @@
 
 All notable changes to **QuickTranslate** are documented in this file.
 
+## [0.5.0] - 2026-12-07
+
+### Added
+- **Mouse Selection Translate Tooltip (`selectionTranslateEnabled`, `selectionTargetLang`):** Highlighting text with the mouse (drag selection or double/triple-click) in any external application opens a non-focus-stealing floating tooltip right near the cursor (`AXSelectedText` + WebKit `AXSelectedTextMarkerRange` + Chromium `AXManualAccessibility`, never touching clipboard or stealing keyboard focus):
+  - **Dictionary Mode (`📖 Từ điển` — Single Word):** Displays headword, IPA phonetic, pronunciation audio (`🔊` via `dictionaryapi.dev` MP3 + `speechSynthesis` fallback), primary meaning, grouped parts of speech (`noun`, `verb`, `adjective`, ...) with meanings & translated usage notes (`Cách dùng`), and up to 3 bilingual usage example sentences (`Ví dụ`).
+  - **Sentence Mode (`💬 Dịch câu` — Phrase / Sentence / Paragraph):** Displays the clean translated meaning of the highlighted sentence/paragraph with automatic source-language detection, smart target-language auto-flip when highlighting text already in `selectionTargetLang`, quick target-language switcher, 1-click Copy, and automatic Offline Neural fallback (`⚡ Offline Fallback`).
+  - **Controls:** Toggle from the macOS Menu Bar (`Mouse Selection Tooltip`) or `Settings → Shortcuts & Behavior`.
+
 ## [0.4.0] - 2026-12-07
 
 ### Added

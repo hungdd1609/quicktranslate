@@ -33,6 +33,8 @@ export interface AppSettings {
   hotkey: string;
   toggleModeHotkey: string;
   autoInterceptEnabled: boolean;
+  selectionTranslateEnabled: boolean;
+  selectionTargetLang: TargetLanguage;
   offlineFallbackEnabled: boolean;
   sourceLang: SourceLanguage;
   targetLang: TargetLanguage;
@@ -52,6 +54,43 @@ export interface AppSettings {
 export interface SessionOpenedPayload {
   settings: AppSettings;
   initialText: string;
+}
+
+export interface DictionaryPosEntry {
+  partOfSpeech: string;
+  meanings: string[];
+  usageNote: string | null;
+}
+
+export interface DictionaryExample {
+  source: string;
+  translation: string;
+}
+
+export interface SelectionLookupRequest {
+  text: string;
+  targetLang: TargetLanguage;
+}
+
+export interface SelectionLookupResult {
+  mode: "dictionary" | "sentence";
+  sourceText: string;
+  detectedSourceLang: string;
+  targetLang: TargetLanguage;
+  primaryTranslation: string;
+  phonetic: string | null;
+  audioUrl: string | null;
+  entries: DictionaryPosEntry[];
+  examples: DictionaryExample[];
+  provider: ProviderKind;
+  latencyMs: number;
+  usedOfflineFallback?: boolean;
+}
+
+export interface SelectionEventPayload {
+  text: string;
+  targetLang: TargetLanguage;
+  requestId?: number;
 }
 
 export interface KeyStatus {
@@ -124,10 +163,12 @@ export const TONE_LABELS: Record<Tone, string> = {
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  schemaVersion: 4,
+  schemaVersion: 5,
   hotkey: "CommandOrControl+Alt+T",
   toggleModeHotkey: "CommandOrControl+;",
   autoInterceptEnabled: true,
+  selectionTranslateEnabled: true,
+  selectionTargetLang: "vi",
   offlineFallbackEnabled: true,
   sourceLang: "vi",
   targetLang: "en",

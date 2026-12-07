@@ -8,6 +8,7 @@ pub mod offline;
 pub mod orchestrator;
 pub mod os_focus;
 pub mod secrets;
+pub mod selection_lookup;
 pub mod telemetry;
 pub mod translator;
 pub mod tray;
@@ -164,6 +165,16 @@ pub fn run() {
                 });
             }
 
+            if let Some(tooltip_window) = app.get_webview_window("selection-tooltip") {
+                let app_handle = app.handle().clone();
+                tooltip_window.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        orchestrator::dismiss_selection_tooltip(&app_handle);
+                    }
+                });
+            }
+
             #[cfg(target_os = "macos")]
             if !os_focus::check_os_permissions().accessibility_granted {
                 let _ = orchestrator::open_settings_window(
@@ -196,6 +207,11 @@ pub fn run() {
             commands::download_offline_pack,
             commands::cancel_offline_download,
             commands::delete_offline_pack,
+            commands::lookup_selection,
+            commands::get_last_selection_event,
+            commands::dismiss_selection_tooltip,
+            commands::set_selection_translate,
+            commands::set_selection_tooltip_size,
         ])
         .run(tauri::generate_context!())
         .expect("error while running QuickTranslate");

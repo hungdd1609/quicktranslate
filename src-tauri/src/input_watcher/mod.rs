@@ -15,16 +15,20 @@ pub const ACTIVATION_BUFFER_MS: u64 = 250;
 #[derive(Debug)]
 pub struct InputWatcherState {
     pub enabled: AtomicBool,
+    pub selection_enabled: AtomicBool,
     pub bar_visible: AtomicBool,
+    pub selection_tooltip_visible: AtomicBool,
     pub bypass_until_next_click: AtomicBool,
     pub activating_until_ms: AtomicU64,
 }
 
 impl InputWatcherState {
-    pub fn new(initial_enabled: bool) -> Arc<Self> {
+    pub fn new(initial_enabled: bool, initial_selection_enabled: bool) -> Arc<Self> {
         Arc::new(Self {
             enabled: AtomicBool::new(initial_enabled),
+            selection_enabled: AtomicBool::new(initial_selection_enabled),
             bar_visible: AtomicBool::new(false),
+            selection_tooltip_visible: AtomicBool::new(false),
             bypass_until_next_click: AtomicBool::new(false),
             activating_until_ms: AtomicU64::new(0),
         })
@@ -38,11 +42,23 @@ impl InputWatcherState {
         }
     }
 
+    pub fn set_selection_enabled(&self, enabled: bool) {
+        self.selection_enabled.store(enabled, Ordering::Relaxed);
+        if !enabled {
+            self.selection_tooltip_visible.store(false, Ordering::Relaxed);
+        }
+    }
+
     pub fn set_bar_visible(&self, visible: bool) {
         self.bar_visible.store(visible, Ordering::Relaxed);
         if !visible {
             self.activating_until_ms.store(0, Ordering::Relaxed);
         }
+    }
+
+    pub fn set_selection_tooltip_visible(&self, visible: bool) {
+        self.selection_tooltip_visible
+            .store(visible, Ordering::Relaxed);
     }
 
     pub fn set_bypass_until_next_click(&self, bypass: bool) {
@@ -115,14 +131,21 @@ mod tests {
 
     #[test]
     fn state_transitions_clear_activation_and_bypass_flags() {
-        let state = InputWatcherState::new(true);
+        let state = InputWatcherState::new(true, true);
         state.set_bypass_until_next_click(true);
         state.activating_until_ms.store(999_999, Ordering::Relaxed);
+        state.set_selection_tooltip_visible(true);
 
         state.set_enabled(false);
         assert!(!state.enabled.load(Ordering::Relaxed));
         assert!(!state.bypass_until_next_click.load(Ordering::Relaxed));
         assert_eq!(state.activating_until_ms.load(Ordering::Relaxed), 0);
+        // Selection tooltip flag remains independent of typing mode
+        assert!(state.selection_enabled.load(Ordering::Relaxed));
+
+        state.set_selection_enabled(false);
+        assert!(!state.selection_enabled.load(Ordering::Relaxed));
+        assert!(!state.selection_tooltip_visible.load(Ordering::Relaxed));
     }
 
     #[test]

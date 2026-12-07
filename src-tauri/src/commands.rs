@@ -2,7 +2,8 @@ use tauri::{AppHandle, State};
 
 use crate::config::{
     AppSettings, CommitOutcome, CommitRequest, HistoryItem, KeyStatus, OsPermissionStatus,
-    ProviderKind, TranslatePreviewRequest, TranslateResult, WindowPosition,
+    ProviderKind, SelectionEventPayload, SelectionLookupRequest, SelectionLookupResult,
+    TranslatePreviewRequest, TranslateResult, WindowPosition,
 };
 use crate::error::AppError;
 use crate::offline::OfflinePackStatus;
@@ -134,4 +135,36 @@ pub fn cancel_offline_download(state: State<'_, AppState>, pack_id: String) {
 #[tauri::command]
 pub fn delete_offline_pack(app: AppHandle, pack_id: String) -> Result<(), AppError> {
     orchestrator::delete_offline_pack(&app, &pack_id)
+}
+
+#[tauri::command]
+pub async fn lookup_selection(
+    app: AppHandle,
+    req: SelectionLookupRequest,
+) -> Result<SelectionLookupResult, AppError> {
+    orchestrator::lookup_selection(&app, req).await
+}
+
+#[tauri::command]
+pub fn get_last_selection_event(state: State<'_, AppState>) -> Option<SelectionEventPayload> {
+    orchestrator::get_last_selection_event(&state)
+}
+
+#[tauri::command]
+pub fn dismiss_selection_tooltip(app: AppHandle) {
+    orchestrator::dismiss_selection_tooltip(&app);
+}
+
+#[tauri::command]
+pub fn set_selection_translate(app: AppHandle, enabled: bool) -> Result<AppSettings, AppError> {
+    orchestrator::set_selection_translate(&app, enabled)
+}
+
+#[tauri::command]
+pub fn set_selection_tooltip_size(
+    app: AppHandle,
+    width: f64,
+    height: f64,
+) -> Result<(), AppError> {
+    orchestrator::resize_selection_tooltip(&app, width, height)
 }

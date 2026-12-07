@@ -133,6 +133,27 @@ pub fn activate_macos_window(window: &tauri::WebviewWindow) {
     }
 }
 
+/// Shows the selection tooltip window above normal/fullscreen windows WITHOUT activating
+/// QuickTranslate or stealing keyboard focus from the external app.
+pub fn show_non_activating_macos_window(window: &tauri::WebviewWindow) {
+    let _ = window.show();
+    // SAFETY: Called on the main thread for a valid Tauri `WebviewWindow`.
+    unsafe {
+        if let Ok(ns_win_ptr) = window.ns_window() {
+            if !ns_win_ptr.is_null() {
+                let ns_win = ns_win_ptr.cast::<objc2::runtime::AnyObject>();
+                let level: isize = 8;
+                let _: () = objc2::msg_send![ns_win, setLevel: level];
+                let _: () = objc2::msg_send![ns_win, setHidesOnDeactivate: false];
+                // CanJoinAllSpaces (1 << 0) | Stationary (1 << 4) | FullScreenAuxiliary (1 << 8)
+                let behavior: usize = (1usize << 0) | (1usize << 4) | (1usize << 8);
+                let _: () = objc2::msg_send![ns_win, setCollectionBehavior: behavior];
+                let _: () = objc2::msg_send![ns_win, orderFrontRegardless];
+            }
+        }
+    }
+}
+
 pub fn capture_target_window() -> Option<TargetWindowHandle> {
     // SAFETY: Calling AppKit `NSWorkspace.sharedWorkspace.frontmostApplication` on macOS.
     unsafe {

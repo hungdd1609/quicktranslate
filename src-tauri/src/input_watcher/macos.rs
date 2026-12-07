@@ -1,10 +1,10 @@
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use objc2_app_kit::NSWorkspace;
 use tauri::{AppHandle, Emitter, Manager};
@@ -58,6 +58,7 @@ const K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
 const K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
 
 const K_CG_KEYBOARD_EVENT_KEYCODE: u32 = 9;
+const K_CG_MOUSE_EVENT_CLICK_STATE: u32 = 1;
 const K_CG_EVENT_FLAG_MASK_CONTROL: u64 = 1 << 18;
 const K_CG_EVENT_FLAG_MASK_ALTERNATE: u64 = 1 << 19;
 const K_CG_EVENT_FLAG_MASK_COMMAND: u64 = 1 << 20;
@@ -103,6 +104,18 @@ extern "C" {
         element: AXUIElementRef,
         attribute: CFStringRef,
         settable: *mut bool,
+    ) -> i32;
+    fn AXUIElementCopyElementAtPosition(
+        application: AXUIElementRef,
+        x: f32,
+        y: f32,
+        element: *mut AXUIElementRef,
+    ) -> i32;
+    fn AXUIElementCopyParameterizedAttributeValue(
+        element: AXUIElementRef,
+        parameterized_attribute: CFStringRef,
+        parameter: CFTypeRef,
+        result: *mut CFTypeRef,
     ) -> i32;
 }
 
@@ -318,7 +331,10 @@ struct TapContext {
     state: Arc<InputWatcherState>,
     tap: AtomicPtr<c_void>,
     last_external_pid: AtomicI32,
+    mouse_down_x: AtomicU64,
+    mouse_down_y: AtomicU64,
     ax_tx: SyncSender<i32>,
+    selection_tx: SyncSender<(f64, f64)>,
 }
 
 extern "C" fn event_tap_callback(
@@ -353,13 +369,68 @@ fn handle_event(ctx: &TapContext, event_type: u32, event: CGEventRef) -> CGEvent
         return event;
     }
 
-    if event_type == K_CG_EVENT_LEFT_MOUSE_DOWN || event_type == K_CG_EVENT_LEFT_MOUSE_UP {
+    let own_pid = std::process::id() as i32;
+
+    if event_type == K_CG_EVENT_LEFT_MOUSE_DOWN {
         ctx.state.clear_bypass();
+        // SAFETY: `event` is a valid CGEventRef.
+        let pt = unsafe { CGEventGetLocation(event) };
+        ctx.mouse_down_x.store(pt.x.to_bits(), Ordering::Relaxed);
+        ctx.mouse_down_y.store(pt.y.to_bits(), Ordering::Relaxed);
+
         if let Some(pid) = frontmost_pid() {
-            let own_pid = std::process::id() as i32;
             if pid != own_pid {
                 ctx.last_external_pid.store(pid, Ordering::Relaxed);
                 let _ = ctx.ax_tx.try_send(pid);
+
+                if ctx.state.selection_tooltip_visible.load(Ordering::Relaxed) {
+                    let app_clone = ctx.app.clone();
+                    let _ = ctx.app.run_on_main_thread(move || {
+                        if let Some(tip_win) = app_clone.get_webview_window("selection-tooltip") {
+                            if tip_win.is_visible().unwrap_or(false) {
+                                let scale = tip_win.scale_factor().unwrap_or(1.0).max(1.0);
+                                let inside = match (tip_win.outer_position(), tip_win.outer_size())
+                                {
+                                    (Ok(pos), Ok(size)) => {
+                                        let lx = pos.x as f64 / scale;
+                                        let ly = pos.y as f64 / scale;
+                                        let lw = size.width as f64 / scale;
+                                        let lh = size.height as f64 / scale;
+                                        pt.x >= lx
+                                            && pt.x <= lx + lw
+                                            && pt.y >= ly
+                                            && pt.y <= ly + lh
+                                    }
+                                    _ => false,
+                                };
+                                if !inside {
+                                    orchestrator::dismiss_selection_tooltip(&app_clone);
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        return event;
+    }
+
+    if event_type == K_CG_EVENT_LEFT_MOUSE_UP {
+        ctx.state.clear_bypass();
+        if ctx.state.selection_enabled.load(Ordering::Relaxed) {
+            if let Some(pid) = frontmost_pid() {
+                if pid != own_pid {
+                    // SAFETY: `event` is a valid mouse CGEventRef.
+                    let up_pt = unsafe { CGEventGetLocation(event) };
+                    let click_state =
+                        unsafe { CGEventGetIntegerValueField(event, K_CG_MOUSE_EVENT_CLICK_STATE) };
+                    let down_x = f64::from_bits(ctx.mouse_down_x.load(Ordering::Relaxed));
+                    let down_y = f64::from_bits(ctx.mouse_down_y.load(Ordering::Relaxed));
+                    let dist = (up_pt.x - down_x).hypot(up_pt.y - down_y);
+                    if dist >= 6.0 || (2..=3).contains(&click_state) {
+                        let _ = ctx.selection_tx.try_send((up_pt.x, up_pt.y));
+                    }
+                }
             }
         }
         return event;
@@ -369,11 +440,19 @@ fn handle_event(ctx: &TapContext, event_type: u32, event: CGEventRef) -> CGEvent
         return event;
     }
 
+    // SAFETY: `event` is a valid keyboard CGEventRef.
+    let keycode = unsafe { CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) };
+    if keycode == 53 && ctx.state.selection_tooltip_visible.load(Ordering::Relaxed) {
+        let app_clone = ctx.app.clone();
+        let _ = ctx.app.run_on_main_thread(move || {
+            orchestrator::dismiss_selection_tooltip(&app_clone);
+        });
+    }
+
     if !ctx.state.enabled.load(Ordering::Relaxed) {
         return event;
     }
 
-    let own_pid = std::process::id() as i32;
     let active_pid = frontmost_pid();
     if active_pid == Some(own_pid) {
         ctx.state.activating_until_ms.store(0, Ordering::Relaxed);
@@ -399,8 +478,6 @@ fn handle_event(ctx: &TapContext, event_type: u32, event: CGEventRef) -> CGEvent
         return event;
     }
 
-    // SAFETY: `event` is a valid keyboard CGEventRef.
-    let keycode = unsafe { CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) };
     if matches!(keycode, 36 | 76 | 48) {
         // Submitting a chat message (Return/Keypad Enter) or moving fields (Tab)
         // clears any Esc bypass so the next message triggers normally.
@@ -483,31 +560,237 @@ fn handle_event(ctx: &TapContext, event_type: u32, event: CGEventRef) -> CGEvent
 }
 
 fn enable_manual_accessibility_for_pid(pid: i32) {
-    // SAFETY: Creates AXUIElement for `pid` and enables `AXManualAccessibility` for Chromium/Electron apps.
+    // SAFETY: Creates AXUIElement for `pid` and enables `AXManualAccessibility` and
+    // `AXEnhancedUserInterface` for Chromium/Electron apps.
     let Some(app_guard) = CfGuard::new(unsafe { AXUIElementCreateApplication(pid) } as CFTypeRef)
     else {
         return;
     };
-    let Some(attr) = make_cf_string("AXManualAccessibility") else {
-        return;
-    };
-    unsafe {
-        let _ = AXUIElementSetAttributeValue(
-            app_guard.0 as AXUIElementRef,
-            attr.0 as CFStringRef,
-            kCFBooleanTrue as CFTypeRef,
-        );
+    for attr_name in ["AXManualAccessibility", "AXEnhancedUserInterface"] {
+        if let Some(attr) = make_cf_string(attr_name) {
+            unsafe {
+                let _ = AXUIElementSetAttributeValue(
+                    app_guard.0 as AXUIElementRef,
+                    attr.0 as CFStringRef,
+                    kCFBooleanTrue as CFTypeRef,
+                );
+            }
+        }
     }
+}
+
+fn is_secure_element(el: AXUIElementRef) -> bool {
+    if let Some(subrole) = copy_ax_attribute(el, "AXSubrole").and_then(|v| cf_as_string(&v)) {
+        if subrole == "AXSecureTextField" {
+            return true;
+        }
+    }
+    if let Some(role) = copy_ax_attribute(el, "AXRole").and_then(|v| cf_as_string(&v)) {
+        if role == "AXSecureTextField" {
+            return true;
+        }
+    }
+    false
+}
+
+fn copy_ax_parameterized_attribute(
+    element: AXUIElementRef,
+    param_attr_name: &str,
+    param: CFTypeRef,
+) -> Option<CfGuard> {
+    let attr = make_cf_string(param_attr_name)?;
+    let mut value: CFTypeRef = ptr::null();
+    // SAFETY: `element`, `attr.0`, and `param` are valid CF/AX refs.
+    let err = unsafe {
+        AXUIElementCopyParameterizedAttributeValue(
+            element,
+            attr.0 as CFStringRef,
+            param,
+            &mut value,
+        )
+    };
+    if err != K_AX_ERROR_SUCCESS {
+        return None;
+    }
+    CfGuard::new(value)
+}
+
+fn read_selected_text_from_element_chain(start: AXUIElementRef, max_hops: usize) -> Option<String> {
+    let mut current: Option<CfGuard> = None;
+    for hop in 0..=max_hops {
+        let el = if hop == 0 {
+            start
+        } else {
+            let Some(ref g) = current else {
+                break;
+            };
+            g.0 as AXUIElementRef
+        };
+
+        if is_secure_element(el) {
+            return None;
+        }
+
+        if let Some(role) = copy_ax_attribute(el, "AXRole").and_then(|v| cf_as_string(&v)) {
+            if matches!(role.as_str(), "AXApplication" | "AXWindow") && hop > 0 {
+                break;
+            }
+        }
+
+        if let Some(selected) =
+            copy_ax_attribute(el, "AXSelectedText").and_then(|v| cf_as_string(&v))
+        {
+            if !selected.trim().is_empty() {
+                return Some(selected);
+            }
+        }
+
+        // WebKit / Safari / Mail / Notes fallback: `AXSelectedTextMarkerRange` -> `AXStringForTextMarkerRange`
+        if let Some(marker_range) = copy_ax_attribute(el, "AXSelectedTextMarkerRange") {
+            if let Some(marker_text) =
+                copy_ax_parameterized_attribute(el, "AXStringForTextMarkerRange", marker_range.0)
+                    .and_then(|v| cf_as_string(&v))
+            {
+                if !marker_text.trim().is_empty() {
+                    return Some(marker_text);
+                }
+            }
+        }
+
+        current = copy_ax_attribute(el, "AXParent");
+    }
+    None
+}
+
+fn read_selected_text_ax_once(pid: i32, up_x: f64, up_y: f64) -> Option<String> {
+    // 1. Try AXSystemWide -> AXFocusedUIElement
+    if let Some(sys_guard) = CfGuard::new(unsafe { AXUIElementCreateSystemWide() } as CFTypeRef) {
+        unsafe {
+            let _ = AXUIElementSetMessagingTimeout(sys_guard.0 as AXUIElementRef, 0.05);
+        }
+        if let Some(focused_guard) =
+            copy_ax_attribute(sys_guard.0 as AXUIElementRef, "AXFocusedUIElement")
+        {
+            if let Some(text) =
+                read_selected_text_from_element_chain(focused_guard.0 as AXUIElementRef, 6)
+            {
+                return Some(text);
+            }
+        }
+    }
+
+    // 2. Fallback: hit-test element at mouse-up coordinates inside the active app
+    if let Some(app_guard) = CfGuard::new(unsafe { AXUIElementCreateApplication(pid) } as CFTypeRef)
+    {
+        unsafe {
+            let _ = AXUIElementSetMessagingTimeout(app_guard.0 as AXUIElementRef, 0.05);
+        }
+        let mut hit_el: AXUIElementRef = ptr::null_mut();
+        let err = unsafe {
+            AXUIElementCopyElementAtPosition(
+                app_guard.0 as AXUIElementRef,
+                up_x as f32,
+                up_y as f32,
+                &mut hit_el,
+            )
+        };
+        if err == K_AX_ERROR_SUCCESS {
+            if let Some(hit_guard) = CfGuard::new(hit_el as CFTypeRef) {
+                if let Some(text) =
+                    read_selected_text_from_element_chain(hit_guard.0 as AXUIElementRef, 8)
+                {
+                    return Some(text);
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn read_selected_text_ax(pid: i32, up_x: f64, up_y: f64) -> Option<String> {
+    if let Some(text) = read_selected_text_ax_once(pid, up_x, up_y) {
+        return Some(text);
+    }
+
+    // Enable Chromium/Electron WebArea accessibility on first highlight and retry once.
+    enable_manual_accessibility_for_pid(pid);
+    thread::sleep(Duration::from_millis(45));
+    read_selected_text_ax_once(pid, up_x, up_y)
 }
 
 pub fn start(app: AppHandle, state: Arc<InputWatcherState>) {
     let (ax_tx, ax_rx) = mpsc::sync_channel::<i32>(4);
+    let (selection_tx, selection_rx) = mpsc::sync_channel::<(f64, f64)>(4);
 
     thread::Builder::new()
         .name("qt-ax-manual".into())
         .spawn(move || {
             while let Ok(pid) = ax_rx.recv() {
                 enable_manual_accessibility_for_pid(pid);
+            }
+        })
+        .ok();
+
+    let sel_app = app.clone();
+    let sel_state = Arc::clone(&state);
+    thread::Builder::new()
+        .name("qt-selection-worker".into())
+        .spawn(move || {
+            let own_pid = std::process::id() as i32;
+            let mut last_trigger: Option<(String, i32, i32, Instant)> = None;
+
+            while let Ok(mut pt) = selection_rx.recv() {
+                while let Ok(newer) = selection_rx.try_recv() {
+                    pt = newer;
+                }
+
+                thread::sleep(Duration::from_millis(75));
+
+                while let Ok(newer) = selection_rx.try_recv() {
+                    pt = newer;
+                }
+
+                if !sel_state.selection_enabled.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let Some(pid) = frontmost_pid() else {
+                    continue;
+                };
+                if pid == own_pid {
+                    continue;
+                }
+
+                let Some(raw_selected) = read_selected_text_ax(pid, pt.0, pt.1) else {
+                    continue;
+                };
+                let cleaned = raw_selected.trim().to_string();
+                let char_count = cleaned.chars().count();
+                if cleaned.is_empty()
+                    || char_count > 4000
+                    || !cleaned.chars().any(|c| c.is_alphanumeric())
+                {
+                    continue;
+                }
+
+                let rx = pt.0.round() as i32;
+                let ry = pt.1.round() as i32;
+                let now = Instant::now();
+                let is_dup = last_trigger.as_ref().is_some_and(|(prev_txt, px, py, at)| {
+                    prev_txt == &cleaned
+                        && (rx - *px).abs() <= 4
+                        && (ry - *py).abs() <= 4
+                        && now.duration_since(*at) < Duration::from_millis(600)
+                });
+                if is_dup {
+                    continue;
+                }
+                last_trigger = Some((cleaned.clone(), rx, ry, now));
+
+                let app_for_main = sel_app.clone();
+                let _ = sel_app.run_on_main_thread(move || {
+                    orchestrator::open_selection_tooltip(&app_for_main, cleaned, Some(pt));
+                });
             }
         })
         .ok();
@@ -534,7 +817,10 @@ pub fn start(app: AppHandle, state: Arc<InputWatcherState>) {
                     state: Arc::clone(&state),
                     tap: AtomicPtr::new(ptr::null_mut()),
                     last_external_pid: AtomicI32::new(0),
+                    mouse_down_x: AtomicU64::new(0),
+                    mouse_down_y: AtomicU64::new(0),
                     ax_tx: ax_tx.clone(),
+                    selection_tx: selection_tx.clone(),
                 });
                 let ctx_ptr = Box::into_raw(ctx);
 

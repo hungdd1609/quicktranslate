@@ -21,6 +21,7 @@ import {
   parseIpcError,
   saveSettings,
   setApiKey,
+  setSelectionTranslate,
   testProviderConnection,
   type SettingsTab,
 } from "../../lib/ipc";
@@ -189,7 +190,7 @@ export function SettingsWindow() {
   const [isRecordingHotkey, setIsRecordingHotkey] = useState(false);
   const [isRecordingToggleHotkey, setIsRecordingToggleHotkey] = useState(false);
   const [settingsLangPicker, setSettingsLangPicker] = useState<
-    "source" | "target" | null
+    "source" | "target" | "selection" | null
   >(null);
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -485,6 +486,15 @@ export function SettingsWindow() {
       let nextTarget = curTarget;
       let nextRecent = recentBase;
 
+      if (mode === "selection") {
+        const nextSelectionLang = normalizeLanguageCode(pickedCode, false);
+        return {
+          ...prev,
+          selectionTargetLang: nextSelectionLang,
+          recentLanguages: pushRecentLanguage(recentBase, nextSelectionLang),
+        };
+      }
+
       if (mode === "source") {
         nextSource = normalizeLanguageCode(pickedCode, true);
         if (nextSource !== "auto" && nextSource === curTarget) {
@@ -512,6 +522,28 @@ export function SettingsWindow() {
       };
     });
     setSettingsLangPicker(null);
+  };
+
+  const handleToggleSelectionTranslate = async (enabled: boolean) => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setSettings((prev) => ({ ...prev, selectionTranslateEnabled: enabled }));
+    try {
+      const saved = await setSelectionTranslate(enabled);
+      setSettings(saved);
+      lastSavedSettingsRef.current = saved;
+      setStatusMessage(
+        enabled
+          ? "Mouse selection translate enabled."
+          : "Mouse selection translate disabled."
+      );
+    } catch (err) {
+      setSettings((prev) => ({
+        ...prev,
+        selectionTranslateEnabled: !enabled,
+      }));
+      setErrorMessage(parseIpcError(err).message);
+    }
   };
 
   const handleHotkeyKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
@@ -1232,11 +1264,13 @@ export function SettingsWindow() {
 
               {settingsLangPicker !== null && (
                 <LanguagePicker
-                  mode={settingsLangPicker}
+                  mode={settingsLangPicker === "source" ? "source" : "target"}
                   selectedCode={
                     settingsLangPicker === "source"
                       ? settings.sourceLang
-                      : settings.targetLang
+                      : settingsLangPicker === "selection"
+                        ? settings.selectionTargetLang
+                        : settings.targetLang
                   }
                   recentCodes={
                     settings.recentLanguages ?? DEFAULT_SETTINGS.recentLanguages
@@ -1246,6 +1280,55 @@ export function SettingsWindow() {
                   onClose={() => setSettingsLangPicker(null)}
                 />
               )}
+
+              <div className="selection-settings-card">
+                <h3 className="subsection-heading">
+                  Mouse Selection Translate (Dịch khi bôi đen bằng chuột)
+                </h3>
+                <label className="toggle-row">
+                  <div>
+                    <span className="field-label">
+                      Enable Mouse Selection Tooltip
+                    </span>
+                    <span className="field-hint">
+                      Show floating translation / dictionary tooltip when
+                      highlighting text with the mouse (single word = dictionary
+                      + usage + examples; phrase/sentence = translated meaning).
+                    </span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    aria-label="Enable mouse selection translate"
+                    checked={settings.selectionTranslateEnabled}
+                    onChange={(e) => {
+                      void handleToggleSelectionTranslate(e.target.checked);
+                    }}
+                  />
+                </label>
+
+                <div className="form-field">
+                  <span className="field-label">
+                    Tooltip Translation Language (Ngôn ngữ hiển thị khi bôi đen)
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Tooltip translation language"
+                    className="text-input settings-lang-trigger"
+                    onClick={() => setSettingsLangPicker("selection")}
+                  >
+                    <span>
+                      {getLanguageOption(settings.selectionTargetLang).name}
+                    </span>
+                    <span aria-hidden="true">▾</span>
+                  </button>
+                  <span className="field-hint">
+                    Defaults to Vietnamese (Tiếng Việt - vi). If highlighted
+                    text is already in this language, QuickTranslate
+                    automatically flips to your typing target language (
+                    {getLanguageOption(settings.targetLang).name}).
+                  </span>
+                </div>
+              </div>
 
               <label className="form-field">
                 <span className="field-label">Default Tone</span>
