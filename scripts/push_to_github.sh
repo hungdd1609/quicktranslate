@@ -8,7 +8,7 @@ set -euo pipefail
 
 GITHUB_USERNAME="${1:-hungdd1609}"
 REPO_NAME="${2:-quicktranslate}"
-REMOTE_URL="https://github.com/${GITHUB_USERNAME}/${REPO_NAME}.git"
+REMOTE_URL="git@github.com:${GITHUB_USERNAME}/${REPO_NAME}.git"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
