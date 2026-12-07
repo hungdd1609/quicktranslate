@@ -1,47 +1,50 @@
-# Release Notes & Signing Plan — QuickTranslate v0.1.0
+# Release Notes & Deployment Guide — QuickTranslate `v0.6.0`
 
-- **Release version:** `0.1.0` (MVP)
-- **Date:** 2026-12-05
-- **Target OS:** Windows 10/11 (x64 `.msi`) & macOS 13+ (Apple Silicon / Universal `.dmg` & `.app`)
-
----
-
-## 1. What's Included in v0.1.0
-- **Floating Translate Bar (`Ctrl+Alt+T` / `Cmd+Option+T`):** Gboard / Samsung Keyboard-style desktop translate bar—type in your input language (`Auto`, `VI`, `EN`, `PT`, `TET`), view/edit Live Preview in your output language (`EN`, `VI`, `PT` `pt-PT`, `TET` `Tetun Dili`) with `Neutral` / `Formal` / `Casual` tone, and press `Enter` to insert into any focused textbox/chatbox **without auto-sending**.
-- **Vietnamese IME Compatibility:** Composition-safe input handling (`Telex` / `VNI`), `Shift+Enter` multi-line support, and `Esc` cancel.
-- **OS Focus & Clipboard Preservation:** Automatic focus restoration to the target window, `Ctrl+V`/`Cmd+V` paste dispatch, text & RGBA image clipboard backup/restore, macOS Accessibility onboarding, and Windows Administrator (UIPI) fallback.
-- **Dual Provider Support:** Google Gemini API (`gemini-2.5-flash`) and OpenAI-compatible HTTP endpoints (supporting corporate on-prem LLMs or local Ollama/LM Studio on `localhost`).
-- **Privacy & Security Hardening:** OS Keychain API key storage (`keyring`), zero user-text logging (`SecretText`), strict HTTPS & no-redirect policy, `0600` local config permissions on Unix, and opt-in 20-item local history (OFF by default).
+- **Latest release version:** `0.6.0`
+- **Date:** 2026-12-07
+- **Target OS:** macOS 13+ (`.app` & `.dmg`, ~10 MB) & Windows 10/11 x64 (`.msi`)
 
 ---
 
-## 2. Code-Signing & Notarization Plan (Post-MVP Production Distribution)
+## 1. Release Summary (`v0.1.0` → `v0.6.0`)
 
-Per `docs/BRIEF.md` & `NFR-06`, v0.1.0 MVP builds unsigned local/CI installers; before public external distribution, enable the following secrets in GitHub Actions:
+- **`v0.6.0` — 10-Language UI Localization (`i18n`):**
+  - Default `English` (`"en"`) interface plus complete native localization across `Tiếng Việt`, `中文 (简体)`, `日本語`, `한국어`, `Español`, `Français`, `Português`, `Русский`, `Bahasa Indonesia`, and `Auto (System)` OS locale detection.
+  - Instant `0 ms` live switching across Settings, Floating Bar, Selection Tooltip, and the native OS Menu Bar / System Tray.
+- **`v0.5.0` — Mouse Selection Dictionary & Sentence Tooltip + Top 10 Popular Communities:**
+  - Non-focus-stealing floating tooltip on mouse drag or double/triple-click selection (`AXSelectedText` + WebKit `AXSelectedTextMarkerRange` + safe `ClipboardGuard` `Cmd+C` fallback).
+  - Dictionary Mode for single words (IPA, `🔊` pronunciation audio, POS meanings, usage notes, bilingual examples) and Sentence Mode for phrases/paragraphs.
+  - Complete independence between **Reading Language (`selectionTargetLang`)** and **Chat Languages (`sourceLang` / `targetLang`)**.
+  - Pinned **Top 10 Popular Global Community Languages (`★ Popular`)** + added **Korean (`ko`)** Offline Neural Pack (17 offline packs total).
+- **`v0.4.0` — Offline Neural Language Packs & Auto-Fallback:**
+  - Streaming downloads of quantized MarianNMT (`Opus-MT` ONNX WASM) models served locally via custom `qtmodel://` URI scheme (`direct` + 2-hop English pivot routing).
+- **`v0.3.0` — 105+ Google Translate Language Catalog:**
+  - Searchable multi-column language picker with native script & keyword search + dynamic Menu Bar sync.
+- **`v0.2.0`–`v0.2.1` — OS Auto-Input Mode (`ON / OFF`) & Free Google Provider:**
+  - Built-in zero-key `GoogleFree` default provider, OS-level `ON/OFF` keystroke interception (`Cmd + ;` / `Ctrl + ;`), leading-space pass-through, and thread-safe CoreGraphics `Cmd+V`.
+- **`v0.1.0` — Core Foundation:**
+  - IME-safe Floating Bar, `Gemini` & `OpenAiCompat` providers, OS Keychain (`keyring`), `SecretText` zero-leak telemetry, Clipboard Guard (Text + RGBA Image), opt-in 20-item History, and GitHub Actions CI.
+
+---
+
+## 2. Code-Signing & Notarization Plan (Public Production Distribution)
 
 ### 2.1 macOS (`.app` & `.dmg` — Apple Developer ID + Notarization)
-1. Enroll in the Apple Developer Program and generate a **Developer ID Application** certificate (`.p12`).
+1. Generate a **Developer ID Application** certificate (`.p12`) in the Apple Developer Portal.
 2. Configure GitHub Actions repository secrets:
-   - `APPLE_CERTIFICATE` (base64-encoded `.p12`), `APPLE_CERTIFICATE_PASSWORD`
-   - `APPLE_SIGNING_IDENTITY` (`Developer ID Application: <Team Name> (<TEAM_ID>)`)
-   - `APPLE_ID`, `APPLE_PASSWORD` (App-Specific Password), `APPLE_TEAM_ID`
-3. `tauri-apps/tauri-action` automatically signs `QuickTranslate.app` with Hardened Runtime, submits the `.dmg` to Apple Notary Service (`notarytool`), and staples the notarization ticket (`xcrun stapler staple`).
+   - `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`
+   - `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`
+3. `tauri-apps/tauri-action` signs `QuickTranslate.app` with Hardened Runtime, notarizes the `.dmg` via `notarytool`, and staples the ticket so Accessibility permissions persist across app updates without re-granting.
 
-### 2.2 Windows (`.msi` — Authenticode EV / Azure Trusted Signing)
-1. Provision an **Azure Artifact Signing (Trusted Signing)** profile or OV/EV Authenticode certificate.
-2. Configure `tauri.conf.json` `bundle.windows.signCommand` (e.g., `trusted-signing-cli` with timestamp server `http://timestamp.acs.microsoft.com`) and store credentials in GitHub Actions OIDC / secrets.
-3. Verify signature in CI with `signtool verify /pa /v QuickTranslate_0.1.0_x64_en-US.msi`.
+### 2.2 Windows (`.msi` — Authenticode / Azure Artifact Signing)
+1. Provision an **Azure Artifact Signing** profile or OV/EV Authenticode certificate.
+2. Configure `bundle.windows.signCommand` in `src-tauri/tauri.conf.json` with timestamp server `http://timestamp.acs.microsoft.com`.
+3. Verify in CI via `signtool verify /pa /v QuickTranslate_0.6.0_x64_en-US.msi`.
 
 ---
 
-## 3. Configuration Locations & Rollback Procedure
+## 3. Data Locations & Factory Reset
 
-### Where Local Settings & Secrets Live
-- **macOS Config & Opt-in History:** `~/Library/Application Support/com.quicktranslate.desktop/settings.json` and `history.json` (`0600` permissions)
-- **Windows Config & Opt-in History:** `%APPDATA%\com.quicktranslate.desktop\settings.json` and `history.json`
-- **API Keys:** Stored exclusively in **macOS Keychain** or **Windows Credential Manager** under service name `com.quicktranslate.desktop`.
-
-### Rollback Instructions
-1. Quit QuickTranslate from the System Tray / Menu Bar.
-2. Reinstall the previous `.dmg` (drag `QuickTranslate.app` to `/Applications`) or `.msi` installer.
-3. Existing `settings.json` (`schemaVersion: 1`) and OS Keychain entries remain intact across upgrades/rollbacks. To perform a clean factory reset, delete `settings.json` / `history.json` from the app config folder above.
+- **macOS:** `~/Library/Application Support/com.quicktranslate.desktop/` (`settings.json` schema `v6`, `history.json`, `offline_models/`) + **macOS Keychain** (`com.quicktranslate.desktop`).
+- **Windows:** `%APPDATA%\com.quicktranslate.desktop\` (`settings.json` schema `v6`, `history.json`, `offline_models\`) + **Windows Credential Manager** (`com.quicktranslate.desktop`).
+- **Upgrade Compatibility:** `SettingsRepository` automatically migrates `schemaVersion` `1..5` → `6` while preserving user preferences and downloaded offline packs.

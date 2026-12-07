@@ -8,7 +8,7 @@
 
 ## 1. Architectural Overview
 
-QuickTranslate is a **Tauri 2** desktop application running quietly in the Windows System Tray and macOS Menu Bar. It uses a **two-window frontend** hosted inside a single lightweight WebView process and backed by a **Rust core** that handles OS window focus tracking, global shortcuts, clipboard preservation, synthetic paste (`Ctrl+V` / `Cmd+V`), OS keychain secret storage, and LLM provider calls.
+QuickTranslate (`v0.6.0`) is a **Tauri 2** desktop application running quietly in the Windows System Tray and macOS Menu Bar. It uses a **three-window frontend** (`floating-bar`, non-activating `selection-tooltip`, and `settings`) hosted inside a lightweight WebView process and backed by a **Rust core** that handles OS-level keystroke interception (`ON/OFF` Input Mode), hybrid mouse-selection text capture (`AXSelectedText` + `ClipboardGuard` `Cmd+C` fallback), dictionary & sentence lookup, streaming offline ONNX neural model management (`qtmodel://`), 10-language UI localization (`i18n`), global shortcuts, clipboard preservation, synthetic paste (`Ctrl+V` / `Cmd+V`), and OS keychain secret storage.
 
 ### 1.1 Component Diagram
 
@@ -77,13 +77,22 @@ flowchart TB
 | `tray.rs` | Builds and updates native System Tray (Windows) / Menu Bar (macOS) menu items for quick Input/Output language switching, Tone switching, opening Floating Bar, Settings, and Quit. |
 | `error.rs` | Unified `AppError` enum (`thiserror`) mapping internal failures into safe, user-readable messages and error codes without leaking secrets or user text. |
 | `telemetry.rs` | Configures `tracing` subscriber with strict privacy formatting (request UUID, char count, lang pair, latency ms, error code — **zero user text**). |
+| `input_watcher/` | OS-level auto-keystroke interception (`ON/OFF` mode, skipping password fields & leading `Space`) and non-intrusive mouse drag / double-click selection detection (`AXSelectedText` + WebKit `AXSelectedTextMarkerRange` + safe `ClipboardGuard` `Cmd+C` fallback). |
+| `selection_lookup.rs` | Single-word vs phrase/sentence classifier, bilingual dictionary aggregator (`GoogleFree` `dt=bd` + `dictionaryapi.dev` IPA/audio/POS usage notes/examples + LLM JSON mode), independent `selectionTargetLang` routing. |
+| `language_catalog.rs` | 105+ Google Translate BCP-47 language catalog + Top 10 Popular Global Community Languages (`vi`, `en`, `zh-CN`, `ja`, `ko`, `es`, `fr`, `pt`, `ru`, `id`). |
+| `offline.rs` | Streaming Hugging Face quantized ONNX pack downloader (17 language packs), cancellation & `.part` cleanup, reference-counted deletion, and sandboxed `qtmodel://` asset resolver. |
+| `i18n.rs` | OS locale detection (`NSLocale.preferredLanguages` / `LANG`) and 10-language localization for the native Tray menu and dictionary prefixes. |
 
 ### 2.2 Frontend Modules (`src/`)
 
 | Module | Responsibility |
 |---|---|
-| `windows/FloatingBar/` | Compact frameless floating bar UI: Source & Target language selectors + Swap (`⇄`), Tone pills (`Neutral`/`Formal`/`Casual`), IME-aware source `<textarea>`, debounced live preview / editable output box, error banner, drag handle. |
-| `windows/Settings/` | Tabbed Settings UI: Provider & API Key setup (+ Test Connection), Hotkey recorder, Language & Tone defaults, Live Preview debounce toggle, Opt-in History viewer/clearer, Auto-start toggle, macOS Accessibility status/guide. |
+| `windows/FloatingBar/` | Compact frameless floating bar UI: `ON/OFF` mode pill, Source & Target language pickers + Swap (`⇄`), Tone pills (`Neutral`/`Formal`/`Casual`), IME-aware source `<textarea>`, debounced live preview, offline auto-fallback, drag handle. |
+| `windows/SelectionTooltip/` | Non-focus-stealing floating popover: Dictionary Card (headword, IPA, `🔊` audio + `speechSynthesis`, POS chips, usage notes, bilingual examples) and Sentence Meaning Card with independent `selectionTargetLang` selector. |
+| `windows/Settings/` | 5-tab Settings UI (`Provider & API Keys`, `Shortcuts & Behavior`, `Offline Languages`, `History (Opt-in)`, `Permissions`) + live `🌐 UI Language` sidebar switcher. |
+| `components/LanguagePicker.tsx` | Multi-column searchable picker (`★ Popular` Top 10 chips, `Recent` chips, 105+ languages searchable by English, native script, ISO code, and Vietnamese keywords). |
+| `lib/offlineCatalog.ts` & `lib/offlineEngine.ts` | 1-hop (`X ↔ EN`) and 2-hop (`X → EN → Y`) offline MarianNMT (`@xenova/transformers` ONNX WASM) execution over `qtmodel://` with zero remote fetches. |
+| `i18n/` | Complete 10-language UI string dictionary (`en` default + `vi`, `zh-CN`, `ja`, `ko`, `es`, `fr`, `pt`, `ru`, `id`, `auto`) with `0 ms` live switching. |
 | `hooks/useImeSafeInput.ts` | Tracks `compositionstart` / `compositionend` (`isComposing`) so Vietnamese Telex/VNI input never fires premature live-preview calls or premature `Enter` commits. |
 | `lib/ipc.ts` | Typed wrappers around `@tauri-apps/api/core` `invoke` and event listeners. |
 
