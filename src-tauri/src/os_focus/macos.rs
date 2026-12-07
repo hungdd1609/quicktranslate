@@ -61,6 +61,31 @@ pub fn is_accessibility_granted() -> bool {
     check_accessibility_trust_live().0
 }
 
+/// Registers this exact binary in macOS Privacy & Security → Accessibility / Input Monitoring
+/// and triggers the native OS trust prompt when not yet granted.
+pub fn prompt_accessibility_once() {
+    if is_accessibility_granted() {
+        return;
+    }
+    unsafe {
+        let keys = [kAXTrustedCheckOptionPrompt];
+        let values = [kCFBooleanTrue];
+        let dict = CFDictionaryCreate(
+            std::ptr::null(),
+            keys.as_ptr(),
+            values.as_ptr(),
+            1,
+            std::ptr::null(),
+            std::ptr::null(),
+        );
+        if !dict.is_null() {
+            let _ = AXIsProcessTrustedWithOptions(dict);
+            CFRelease(dict);
+        }
+        let _ = CGRequestListenEventAccess();
+    }
+}
+
 pub fn open_accessibility_settings() -> Result<(), AppError> {
     if !is_accessibility_granted() {
         // Clear any stale ad-hoc CDHash entry from an earlier build so macOS registers

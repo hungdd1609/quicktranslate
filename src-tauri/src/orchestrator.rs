@@ -960,7 +960,9 @@ fn position_tooltip_near_anchor(
             (ay - height - 14.0).clamp(min_y, max_y)
         };
 
-        let _ = window.set_position(LogicalPosition::new(desired_x, desired_y));
+        let phys_x = (desired_x * scale).round() as i32;
+        let phys_y = (desired_y * scale).round() as i32;
+        let _ = window.set_position(PhysicalPosition::new(phys_x, phys_y));
     } else {
         let _ = window.set_position(LogicalPosition::new(
             (ax - width / 2.0).max(12.0),
@@ -991,7 +993,7 @@ pub fn open_selection_tooltip(app: &AppHandle, text: String, cursor_pt: Option<(
     let payload = SelectionEventPayload {
         request_id,
         text: trimmed.to_string(),
-        target_lang: settings.selection_target_lang.clone(),
+        target_lang: settings.target_lang.clone(),
     };
 
     if let Ok(mut guard) = state.last_selection_event.lock() {

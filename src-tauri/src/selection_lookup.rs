@@ -898,7 +898,7 @@ pub async fn lookup_selection_with_endpoints(
                     dict_base_url,
                     &word,
                     &requested_target,
-                    &settings.target_lang,
+                    &settings.source_lang,
                 )
                 .await?
             }
@@ -930,7 +930,7 @@ pub async fn lookup_selection_with_endpoints(
                 let effective_target = resolve_effective_target_lang(
                     &parsed.detected_source_lang,
                     &requested_target,
-                    &settings.target_lang,
+                    &settings.source_lang,
                 );
                 if effective_target != requested_target {
                     parsed = query_google_free_raw(
@@ -960,7 +960,7 @@ pub async fn lookup_selection_with_endpoints(
                 let effective_target = if requested_target == "vi"
                     && contains_vietnamese_diacritics(trimmed)
                 {
-                    resolve_effective_target_lang("vi", &requested_target, &settings.target_lang)
+                    resolve_effective_target_lang("vi", &requested_target, &settings.source_lang)
                 } else {
                     requested_target
                 };
@@ -1078,7 +1078,7 @@ async fn lookup_word_llm(
     requested_target: &str,
 ) -> Result<SelectionLookupResult, AppError> {
     let fallback_target =
-        resolve_effective_target_lang(requested_target, requested_target, &settings.target_lang);
+        resolve_effective_target_lang(requested_target, requested_target, &settings.source_lang);
     let target_name = language_english_name(requested_target);
     let fallback_name = language_english_name(&fallback_target);
 
@@ -1159,7 +1159,7 @@ async fn lookup_word_llm(
         dict_base_url,
         word,
         requested_target,
-        &settings.target_lang,
+        &settings.source_lang,
     )
     .await
     {

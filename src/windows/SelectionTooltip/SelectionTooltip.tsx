@@ -14,6 +14,7 @@ import {
   onSettingsChanged,
   openSettingsWindow,
   parseIpcError,
+  saveSettings,
   setSelectionTooltipSize,
 } from "../../lib/ipc";
 import {
@@ -94,7 +95,7 @@ export function SelectionTooltip() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [activeText, setActiveText] = useState("");
   const [activeTargetLang, setActiveTargetLang] = useState(
-    DEFAULT_SETTINGS.selectionTargetLang
+    DEFAULT_SETTINGS.targetLang
   );
   const [result, setResult] = useState<SelectionLookupResult | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -257,7 +258,7 @@ export function SelectionTooltip() {
       if (payload.requestId !== undefined) {
         lastRequestIdRef.current = payload.requestId;
       }
-      const target = payload.targetLang || activeSettings.selectionTargetLang;
+      const target = payload.targetLang || activeSettings.targetLang;
       void runLookup(payload.text, target, activeSettings);
     },
     [runLookup]
@@ -281,6 +282,7 @@ export function SelectionTooltip() {
     void onSettingsChanged((fresh) => {
       settingsRef.current = fresh;
       setSettings(fresh);
+      setActiveTargetLang(normalizeLanguageCode(fresh.targetLang, false));
     }).then((fn) => {
       unlistenSettings = fn;
     });
@@ -317,7 +319,7 @@ export function SelectionTooltip() {
         settingsRef.current = loadedSettings;
         setSettings(loadedSettings);
         setActiveTargetLang(
-          normalizeLanguageCode(loadedSettings.selectionTargetLang, false)
+          normalizeLanguageCode(loadedSettings.targetLang, false)
         );
         if (lastEvent) {
           handleSelectionPayload(lastEvent, loadedSettings);
@@ -400,9 +402,25 @@ export function SelectionTooltip() {
   };
 
   const handleTargetLangSwitch = (nextTarget: string) => {
-    setActiveTargetLang(nextTarget);
+    const normalized = normalizeLanguageCode(nextTarget, false);
+    setActiveTargetLang(normalized);
+    const cur = settingsRef.current;
+    const curSource = normalizeLanguageCode(cur.sourceLang, true);
+    const nextSource =
+      curSource !== "auto" && curSource === normalized
+        ? normalizeLanguageCode(cur.targetLang, false)
+        : cur.sourceLang;
+    const updated: AppSettings = {
+      ...cur,
+      sourceLang: nextSource,
+      targetLang: normalized,
+      selectionTargetLang: normalized,
+    };
+    settingsRef.current = updated;
+    setSettings(updated);
+    void saveSettings(updated).catch(() => {});
     if (activeText.trim()) {
-      void runLookup(activeText, nextTarget, settingsRef.current);
+      void runLookup(activeText, normalized, updated);
     }
   };
 

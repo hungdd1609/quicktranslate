@@ -22,6 +22,7 @@ vi.mock("../../lib/ipc", async () => {
   return {
     ...actual,
     getSettings: vi.fn(),
+    saveSettings: vi.fn(),
     listOfflinePacks: vi.fn(),
     lookupSelection: vi.fn(),
     getLastSelectionEvent: vi.fn(),
@@ -79,6 +80,7 @@ describe("SelectionTooltip", () => {
     selectionTriggeredHandler = null;
 
     vi.mocked(ipc.getSettings).mockResolvedValue({ ...DEFAULT_SETTINGS });
+    vi.mocked(ipc.saveSettings).mockImplementation(async (s) => s);
     vi.mocked(ipc.listOfflinePacks).mockResolvedValue([]);
     vi.mocked(ipc.getLastSelectionEvent).mockResolvedValue(null);
     vi.mocked(ipc.dismissSelectionTooltip).mockResolvedValue();

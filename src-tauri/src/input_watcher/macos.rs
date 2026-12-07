@@ -9,12 +9,16 @@ use std::time::{Duration, Instant};
 use objc2_app_kit::NSWorkspace;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::clipboard_guard::{
+    restore_clipboard_snapshot, snapshot_clipboard, ClipboardBackend, TauriClipboardBackend,
+};
 use crate::input_watcher::{
     is_non_printable_macos_keycode, should_ignore_leading_char, InputWatcherState,
     ACTIVATION_BUFFER_MS,
 };
 use crate::orchestrator;
 
+type CGEventSourceRef = *mut c_void;
 type CGEventRef = *mut c_void;
 type CGEventTapProxy = *mut c_void;
 type CFMachPortRef = *mut c_void;
@@ -59,6 +63,8 @@ const K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
 
 const K_CG_KEYBOARD_EVENT_KEYCODE: u32 = 9;
 const K_CG_MOUSE_EVENT_CLICK_STATE: u32 = 1;
+const K_CG_EVENT_SOURCE_STATE_PRIVATE: i32 = -1;
+const K_VK_ANSI_C: u16 = 0x08;
 const K_CG_EVENT_FLAG_MASK_CONTROL: u64 = 1 << 18;
 const K_CG_EVENT_FLAG_MASK_ALTERNATE: u64 = 1 << 19;
 const K_CG_EVENT_FLAG_MASK_COMMAND: u64 = 1 << 20;
@@ -86,6 +92,14 @@ extern "C" {
         unicode_string: *mut u16,
     );
     fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
+    fn CGEventSourceCreate(state_id: i32) -> CGEventSourceRef;
+    fn CGEventCreateKeyboardEvent(
+        source: CGEventSourceRef,
+        virtual_key: u16,
+        key_down: bool,
+    ) -> CGEventRef;
+    fn CGEventSetFlags(event: CGEventRef, flags: u64);
+    fn CGEventPost(tap: u32, event: CGEventRef);
 
     fn AXUIElementCreateSystemWide() -> AXUIElementRef;
     fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
@@ -326,6 +340,15 @@ fn is_editable_input_focused() -> bool {
     false
 }
 
+#[derive(Debug, Clone, Copy)]
+struct SelectionGesture {
+    down_x: f64,
+    down_y: f64,
+    up_x: f64,
+    up_y: f64,
+    click_state: i64,
+}
+
 struct TapContext {
     app: AppHandle,
     state: Arc<InputWatcherState>,
@@ -334,7 +357,7 @@ struct TapContext {
     mouse_down_x: AtomicU64,
     mouse_down_y: AtomicU64,
     ax_tx: SyncSender<i32>,
-    selection_tx: SyncSender<(f64, f64)>,
+    selection_tx: SyncSender<SelectionGesture>,
 }
 
 extern "C" fn event_tap_callback(
@@ -388,18 +411,23 @@ fn handle_event(ctx: &TapContext, event_type: u32, event: CGEventRef) -> CGEvent
                     let _ = ctx.app.run_on_main_thread(move || {
                         if let Some(tip_win) = app_clone.get_webview_window("selection-tooltip") {
                             if tip_win.is_visible().unwrap_or(false) {
-                                let scale = tip_win.scale_factor().unwrap_or(1.0).max(1.0);
+                                let scale = tip_win
+                                    .current_monitor()
+                                    .ok()
+                                    .flatten()
+                                    .map(|m| m.scale_factor())
+                                    .or_else(|| tip_win.scale_factor().ok())
+                                    .unwrap_or(1.0)
+                                    .max(0.5);
                                 let inside = match (tip_win.outer_position(), tip_win.outer_size())
                                 {
                                     (Ok(pos), Ok(size)) => {
-                                        let lx = pos.x as f64 / scale;
-                                        let ly = pos.y as f64 / scale;
-                                        let lw = size.width as f64 / scale;
-                                        let lh = size.height as f64 / scale;
-                                        pt.x >= lx
-                                            && pt.x <= lx + lw
-                                            && pt.y >= ly
-                                            && pt.y <= ly + lh
+                                        let px = pt.x * scale;
+                                        let py = pt.y * scale;
+                                        px >= pos.x as f64
+                                            && px <= (pos.x + size.width as i32) as f64
+                                            && py >= pos.y as f64
+                                            && py <= (pos.y + size.height as i32) as f64
                                     }
                                     _ => false,
                                 };
@@ -428,7 +456,13 @@ fn handle_event(ctx: &TapContext, event_type: u32, event: CGEventRef) -> CGEvent
                     let down_y = f64::from_bits(ctx.mouse_down_y.load(Ordering::Relaxed));
                     let dist = (up_pt.x - down_x).hypot(up_pt.y - down_y);
                     if dist >= 6.0 || (2..=3).contains(&click_state) {
-                        let _ = ctx.selection_tx.try_send((up_pt.x, up_pt.y));
+                        let _ = ctx.selection_tx.try_send(SelectionGesture {
+                            down_x,
+                            down_y,
+                            up_x: up_pt.x,
+                            up_y: up_pt.y,
+                            click_state,
+                        });
                     }
                 }
             }
@@ -719,9 +753,178 @@ fn read_selected_text_ax(pid: i32, up_x: f64, up_y: f64) -> Option<String> {
     read_selected_text_ax_once(pid, up_x, up_y)
 }
 
+fn frontmost_bundle_id() -> Option<String> {
+    objc2::rc::autoreleasepool(|_| unsafe {
+        let ws = NSWorkspace::sharedWorkspace();
+        let app = ws.frontmostApplication()?;
+        app.bundleIdentifier().map(|s| s.to_string())
+    })
+}
+
+fn pasteboard_change_count() -> isize {
+    objc2::rc::autoreleasepool(|_| unsafe {
+        let cls = objc2::class!(NSPasteboard);
+        let pb: *mut objc2::runtime::AnyObject = objc2::msg_send![cls, generalPasteboard];
+        if pb.is_null() {
+            0
+        } else {
+            objc2::msg_send![pb, changeCount]
+        }
+    })
+}
+
+fn post_cmd_c() -> bool {
+    unsafe {
+        let source = CGEventSourceCreate(K_CG_EVENT_SOURCE_STATE_PRIVATE);
+        if source.is_null() {
+            return false;
+        }
+        let key_down = CGEventCreateKeyboardEvent(source, K_VK_ANSI_C, true);
+        let key_up = CGEventCreateKeyboardEvent(source, K_VK_ANSI_C, false);
+        if key_down.is_null() || key_up.is_null() {
+            if !key_down.is_null() {
+                CFRelease(key_down as CFTypeRef);
+            }
+            if !key_up.is_null() {
+                CFRelease(key_up as CFTypeRef);
+            }
+            CFRelease(source as CFTypeRef);
+            return false;
+        }
+        CGEventSetFlags(key_down, K_CG_EVENT_FLAG_MASK_COMMAND);
+        CGEventSetFlags(key_up, K_CG_EVENT_FLAG_MASK_COMMAND);
+        CGEventPost(K_CG_SESSION_EVENT_TAP, key_down);
+        thread::sleep(Duration::from_millis(8));
+        CGEventPost(K_CG_SESSION_EVENT_TAP, key_up);
+        CFRelease(key_down as CFTypeRef);
+        CFRelease(key_up as CFTypeRef);
+        CFRelease(source as CFTypeRef);
+        true
+    }
+}
+
+fn is_disallowed_chrome_at_point(pid: i32, x: f64, y: f64) -> bool {
+    let Some(app_guard) = CfGuard::new(unsafe { AXUIElementCreateApplication(pid) } as CFTypeRef)
+    else {
+        return false;
+    };
+    unsafe {
+        let _ = AXUIElementSetMessagingTimeout(app_guard.0 as AXUIElementRef, 0.04);
+    }
+    let mut hit_el: AXUIElementRef = ptr::null_mut();
+    let err = unsafe {
+        AXUIElementCopyElementAtPosition(
+            app_guard.0 as AXUIElementRef,
+            x as f32,
+            y as f32,
+            &mut hit_el,
+        )
+    };
+    if err != K_AX_ERROR_SUCCESS {
+        return false;
+    }
+    let Some(hit_guard) = CfGuard::new(hit_el as CFTypeRef) else {
+        return false;
+    };
+    let el = hit_guard.0 as AXUIElementRef;
+    if is_secure_element(el) {
+        return true;
+    }
+    if let Some(subrole) = copy_ax_attribute(el, "AXSubrole").and_then(|v| cf_as_string(&v)) {
+        if matches!(
+            subrole.as_str(),
+            "AXCloseButton" | "AXMinimizeButton" | "AXZoomButton" | "AXFullScreenButton"
+        ) {
+            return true;
+        }
+    }
+    if let Some(role) = copy_ax_attribute(el, "AXRole").and_then(|v| cf_as_string(&v)) {
+        if matches!(
+            role.as_str(),
+            "AXScrollBar"
+                | "AXValueIndicator"
+                | "AXSlider"
+                | "AXSplitter"
+                | "AXToolbar"
+                | "AXMenuBar"
+                | "AXMenuBarItem"
+                | "AXMenuItem"
+                | "AXMenu"
+                | "AXGrowArea"
+                | "AXDockItem"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+fn should_attempt_copy_fallback(pid: i32, gesture: SelectionGesture) -> bool {
+    let dist = (gesture.up_x - gesture.down_x).hypot(gesture.up_y - gesture.down_y);
+    if dist < 10.0 && !(2..=3).contains(&gesture.click_state) {
+        return false;
+    }
+    if let Some(bundle) = frontmost_bundle_id() {
+        if matches!(
+            bundle.as_str(),
+            "com.apple.dock"
+                | "com.apple.controlcenter"
+                | "com.apple.systemuiserver"
+                | "com.apple.notificationcenterui"
+                | "com.apple.WindowManager"
+                | "com.apple.finder"
+        ) {
+            return false;
+        }
+    }
+    if is_disallowed_chrome_at_point(pid, gesture.up_x, gesture.up_y)
+        || is_disallowed_chrome_at_point(pid, gesture.down_x, gesture.down_y)
+    {
+        return false;
+    }
+    true
+}
+
+/// Safe Stage-2 fallback used by Bob/Easydict/PopClip for Electron, Firefox, PDF, and canvas views
+/// where macOS `AXSelectedText` returns empty: snapshots clipboard, posts `Cmd+C`, verifies
+/// `NSPasteboard.changeCount` incremented, reads the selection, and immediately restores clipboard.
+fn read_selected_text_via_copy_fallback(
+    app: &AppHandle,
+    pid: i32,
+    gesture: SelectionGesture,
+) -> Option<String> {
+    if !should_attempt_copy_fallback(pid, gesture) {
+        return None;
+    }
+    let backend = TauriClipboardBackend::new(app.clone());
+    let snapshot = snapshot_clipboard(&backend);
+    let before_count = pasteboard_change_count();
+
+    if !post_cmd_c() {
+        return None;
+    }
+
+    let mut changed = false;
+    for _ in 0..7 {
+        thread::sleep(Duration::from_millis(15));
+        if pasteboard_change_count() != before_count {
+            changed = true;
+            break;
+        }
+    }
+
+    if !changed {
+        return None;
+    }
+
+    let copied = backend.read_text().ok().flatten();
+    let _ = restore_clipboard_snapshot(&backend, snapshot);
+    copied.filter(|s| !s.trim().is_empty())
+}
+
 pub fn start(app: AppHandle, state: Arc<InputWatcherState>) {
     let (ax_tx, ax_rx) = mpsc::sync_channel::<i32>(4);
-    let (selection_tx, selection_rx) = mpsc::sync_channel::<(f64, f64)>(4);
+    let (selection_tx, selection_rx) = mpsc::sync_channel::<SelectionGesture>(4);
 
     thread::Builder::new()
         .name("qt-ax-manual".into())
@@ -740,15 +943,15 @@ pub fn start(app: AppHandle, state: Arc<InputWatcherState>) {
             let own_pid = std::process::id() as i32;
             let mut last_trigger: Option<(String, i32, i32, Instant)> = None;
 
-            while let Ok(mut pt) = selection_rx.recv() {
+            while let Ok(mut gesture) = selection_rx.recv() {
                 while let Ok(newer) = selection_rx.try_recv() {
-                    pt = newer;
+                    gesture = newer;
                 }
 
                 thread::sleep(Duration::from_millis(75));
 
                 while let Ok(newer) = selection_rx.try_recv() {
-                    pt = newer;
+                    gesture = newer;
                 }
 
                 if !sel_state.selection_enabled.load(Ordering::Relaxed) {
@@ -761,7 +964,9 @@ pub fn start(app: AppHandle, state: Arc<InputWatcherState>) {
                     continue;
                 }
 
-                let Some(raw_selected) = read_selected_text_ax(pid, pt.0, pt.1) else {
+                let raw_selected = read_selected_text_ax(pid, gesture.up_x, gesture.up_y)
+                    .or_else(|| read_selected_text_via_copy_fallback(&sel_app, pid, gesture));
+                let Some(raw_selected) = raw_selected else {
                     continue;
                 };
                 let cleaned = raw_selected.trim().to_string();
@@ -773,8 +978,8 @@ pub fn start(app: AppHandle, state: Arc<InputWatcherState>) {
                     continue;
                 }
 
-                let rx = pt.0.round() as i32;
-                let ry = pt.1.round() as i32;
+                let rx = gesture.up_x.round() as i32;
+                let ry = gesture.up_y.round() as i32;
                 let now = Instant::now();
                 let is_dup = last_trigger.as_ref().is_some_and(|(prev_txt, px, py, at)| {
                     prev_txt == &cleaned
@@ -787,6 +992,7 @@ pub fn start(app: AppHandle, state: Arc<InputWatcherState>) {
                 }
                 last_trigger = Some((cleaned.clone(), rx, ry, now));
 
+                let pt = (gesture.up_x, gesture.up_y);
                 let app_for_main = sel_app.clone();
                 let _ = sel_app.run_on_main_thread(move || {
                     orchestrator::open_selection_tooltip(&app_for_main, cleaned, Some(pt));

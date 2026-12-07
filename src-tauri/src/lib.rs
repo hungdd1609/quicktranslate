@@ -120,6 +120,24 @@ pub fn run() {
 
             orchestrator::sync_autostart(app.handle(), initial_settings.auto_start_enabled);
 
+            if (initial_settings.selection_translate_enabled
+                || initial_settings.auto_intercept_enabled)
+                && !os_focus::check_os_permissions().accessibility_granted
+            {
+                os_focus::prompt_accessibility_once();
+                let app_for_perm = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(650));
+                    let app_main = app_for_perm.clone();
+                    let _ = app_for_perm.run_on_main_thread(move || {
+                        let _ = orchestrator::open_settings_window(
+                            &app_main,
+                            Some("permissions".to_string()),
+                        );
+                    });
+                });
+            }
+
             // Keep app running in background tray when user closes Settings window.
             if let Some(settings_window) = app.get_webview_window("settings") {
                 let win_clone = settings_window.clone();

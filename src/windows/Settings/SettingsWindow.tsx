@@ -486,15 +486,6 @@ export function SettingsWindow() {
       let nextTarget = curTarget;
       let nextRecent = recentBase;
 
-      if (mode === "selection") {
-        const nextSelectionLang = normalizeLanguageCode(pickedCode, false);
-        return {
-          ...prev,
-          selectionTargetLang: nextSelectionLang,
-          recentLanguages: pushRecentLanguage(recentBase, nextSelectionLang),
-        };
-      }
-
       if (mode === "source") {
         nextSource = normalizeLanguageCode(pickedCode, true);
         if (nextSource !== "auto" && nextSource === curTarget) {
@@ -518,6 +509,7 @@ export function SettingsWindow() {
         ...prev,
         sourceLang: nextSource,
         targetLang: nextTarget,
+        selectionTargetLang: nextTarget,
         recentLanguages: nextRecent,
       };
     });
@@ -1268,9 +1260,7 @@ export function SettingsWindow() {
                   selectedCode={
                     settingsLangPicker === "source"
                       ? settings.sourceLang
-                      : settingsLangPicker === "selection"
-                        ? settings.selectionTargetLang
-                        : settings.targetLang
+                      : settings.targetLang
                   }
                   recentCodes={
                     settings.recentLanguages ?? DEFAULT_SETTINGS.recentLanguages
@@ -1308,7 +1298,7 @@ export function SettingsWindow() {
 
                 <div className="form-field">
                   <span className="field-label">
-                    Tooltip Translation Language (Ngôn ngữ hiển thị khi bôi đen)
+                    Output / Target Language (Ngôn ngữ đầu ra khi bôi đen)
                   </span>
                   <button
                     type="button"
@@ -1317,15 +1307,13 @@ export function SettingsWindow() {
                     onClick={() => setSettingsLangPicker("selection")}
                   >
                     <span>
-                      {getLanguageOption(settings.selectionTargetLang).name}
+                      {getLanguageOption(settings.targetLang).name}
                     </span>
                     <span aria-hidden="true">▾</span>
                   </button>
                   <span className="field-hint">
-                    Defaults to Vietnamese (Tiếng Việt - vi). If highlighted
-                    text is already in this language, QuickTranslate
-                    automatically flips to your typing target language (
-                    {getLanguageOption(settings.targetLang).name}).
+                    <strong>Đầu vào (Input):</strong> Tự động nhận diện (<code>Auto</code>).{" "}
+                    <strong>Đầu ra (Output):</strong> Dùng chung Ngôn ngữ đích (<code>Target Language</code>) của bạn. Nếu văn bản bôi đen trùng với ngôn ngữ đích, app tự đảo sang ngôn ngữ nguồn ({getLanguageOption(settings.sourceLang).name}).
                   </span>
                 </div>
               </div>

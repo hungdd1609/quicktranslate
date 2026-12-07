@@ -86,6 +86,14 @@ pub fn raw_process_ax_trusted() -> bool {
     }
 }
 
+/// Prompts macOS Accessibility / Input Monitoring registration if not yet trusted.
+pub fn prompt_accessibility_once() {
+    #[cfg(target_os = "macos")]
+    {
+        macos::prompt_accessibility_once();
+    }
+}
+
 /// Queries OS accessibility/paste permissions (and triggers seamless relaunch on macOS if
 /// TCC was newly granted while the current PID held a stale negative HIServices cache).
 pub fn check_os_permissions_with_app(app: Option<&tauri::AppHandle>) -> OsPermissionStatus {

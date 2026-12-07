@@ -593,7 +593,7 @@ describe("SettingsWindow", () => {
     });
 
     const langBtn = screen.getByLabelText("Tooltip translation language");
-    expect(langBtn).toHaveTextContent("Vietnamese");
+    expect(langBtn).toHaveTextContent("English");
 
     fireEvent.click(langBtn);
     fireEvent.change(screen.getByLabelText("Search languages"), {
@@ -606,6 +606,7 @@ describe("SettingsWindow", () => {
     await waitFor(() => {
       expect(ipc.saveSettings).toHaveBeenCalledWith(
         expect.objectContaining({
+          targetLang: "ja",
           selectionTargetLang: "ja",
         })
       );
