@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { BrandLogo } from "../../components/BrandLogo";
 import { LanguagePicker } from "../../components/LanguagePicker";
 import { formatUiString, getUiStrings, resolveUiLocale } from "../../i18n";
 import { useImeSafeInput } from "../../hooks/useImeSafeInput";
@@ -843,6 +844,7 @@ export function FloatingBar() {
             data-tauri-drag-region
             title={t.floatingBar.dragTitle}
           >
+            <BrandLogo size={18} variant="mark" className="fb-brand-icon" />
             <span className="fb-drag-dots" aria-hidden="true" data-tauri-drag-region>
               ⋮⋮
             </span>

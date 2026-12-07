@@ -12,6 +12,9 @@ use crate::language_catalog::{
 };
 use crate::orchestrator::{self, AppState};
 
+#[cfg(target_os = "macos")]
+const TRAY_ICON_BYTES: &[u8] = include_bytes!("../icons/tray-icon-macos.png");
+#[cfg(not(target_os = "macos"))]
 const TRAY_ICON_BYTES: &[u8] = include_bytes!("../icons/tray-icon.png");
 const TRAY_ID: &str = "quicktranslate-tray";
 const TRAY_LANG_SLOT_COUNT: usize = 10;

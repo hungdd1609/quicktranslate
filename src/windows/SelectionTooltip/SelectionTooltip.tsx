@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BrandLogo } from "../../components/BrandLogo";
 import { getUiStrings, resolveUiLocale } from "../../i18n";
 import {
   copyTextToClipboard,
@@ -458,6 +459,7 @@ export function SelectionTooltip() {
       <div className="st-shell">
         <header className="st-header" data-tauri-drag-region>
           <div className="st-header-left" data-tauri-drag-region>
+            <BrandLogo size={17} variant="mark" className="st-brand-icon" />
             <span className="st-mode-badge">{modeBadgeLabel}</span>
             <span className="st-pair-badge">
               {detectedLabel} → {targetLabel}

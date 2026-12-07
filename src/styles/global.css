@@ -150,13 +150,21 @@ code {
 }
 
 .fb-brand-drag {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 2px 2px;
+  gap: 4px;
+  padding: 2px 3px;
   color: var(--qt-text-muted);
   cursor: grab;
   flex-shrink: 0;
+}
+
+.fb-brand-icon,
+.st-brand-icon,
+.settings-logo-svg {
+  flex-shrink: 0;
+  pointer-events: none;
 }
 
 .fb-brand-drag:active {

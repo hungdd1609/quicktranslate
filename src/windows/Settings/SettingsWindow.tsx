@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BrandLogo } from "../../components/BrandLogo";
 import { LanguagePicker } from "../../components/LanguagePicker";
 import {
   formatUiString,
@@ -850,9 +851,7 @@ export function SettingsWindow() {
     <div className="settings-window">
       <aside className="settings-sidebar">
         <div className="settings-logo">
-          <span className="settings-logo-mark" aria-hidden="true">
-            QT
-          </span>
+          <BrandLogo size={36} className="settings-logo-svg" />
           <div>
             <h1 className="settings-title">QuickTranslate</h1>
             <p className="settings-subtitle">{t.settings.sidebar.subtitle}</p>

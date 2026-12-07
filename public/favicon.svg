@@ -1,0 +1,20 @@
+<svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="10" y1="8" x2="118" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#101B3E" />
+      <stop offset="52%" stop-color="#1C45B2" />
+      <stop offset="100%" stop-color="#0D8ADB" />
+    </linearGradient>
+    <linearGradient id="tile" x1="20" y1="20" x2="72" y2="72" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3DA6FF" />
+      <stop offset="100%" stop-color="#2172EC" />
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bg)" stroke="rgba(255,255,255,0.24)" stroke-width="2.5" />
+  <rect x="20" y="20" width="52" height="52" rx="12" fill="url(#tile)" stroke="rgba(255,255,255,0.4)" stroke-width="1.5" />
+  <text x="44.5" y="53.5" text-anchor="middle" fill="#FFFFFF" font-size="28" font-weight="700" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif">文</text>
+  <path d="M79 30Q95 30 95.5 46M89 41.5L95.8 47L100.5 40.5" stroke="#70F5D1" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M49 98Q33 98 32.5 82M39 86.5L32.2 81L27.5 87.5" stroke="#70F5D1" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
+  <rect x="56" y="56" width="52" height="52" rx="12" fill="#FFFFFF" />
+  <text x="82" y="92" text-anchor="middle" fill="#1745BF" font-size="33" font-weight="800" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">A</text>
+</svg>
