@@ -111,42 +111,20 @@ fn tray_display_codes(recent: &[String], active_code: Option<&str>) -> Vec<Strin
     base
 }
 
-fn format_hotkey_hint(raw: &str) -> String {
-    let mod_label = if cfg!(target_os = "macos") {
-        "Cmd"
+fn normalize_tray_accelerator(raw: &str) -> Option<String> {
+    let normalized = orchestrator::normalize_shortcut_str(raw);
+    if normalized.trim().is_empty() {
+        None
     } else {
-        "Ctrl"
-    };
-    let alt_label = if cfg!(target_os = "macos") {
-        "Opt"
-    } else {
-        "Alt"
-    };
-
-    raw.trim()
-        .split('+')
-        .map(|part| match part.trim() {
-            "CommandOrControl" | "CmdOrCtrl" => mod_label,
-            "Alt" => alt_label,
-            "Semicolon" => ";",
-            "Quote" => "'",
-            other => other,
-        })
-        .collect::<Vec<_>>()
-        .join("+")
+        Some(normalized)
+    }
 }
 
-fn auto_mode_menu_label(strings: &TrayStrings, enabled: bool, toggle_hotkey: &str) -> String {
-    let base = if enabled {
+fn auto_mode_menu_label(strings: &TrayStrings, enabled: bool) -> &'static str {
+    if enabled {
         strings.auto_input_mode_on
     } else {
         strings.auto_input_mode_off
-    };
-    let hint = format_hotkey_hint(toggle_hotkey);
-    if hint.is_empty() {
-        base.to_string()
-    } else {
-        format!("{base} ({hint})")
     }
 }
 
@@ -167,15 +145,14 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
     let toggle_auto_intercept = MenuItem::with_id(
         app,
         ID_TOGGLE_AUTO_INTERCEPT,
-        auto_mode_menu_label(
-            &strings,
-            initial.auto_intercept_enabled,
-            &initial.toggle_mode_hotkey,
-        ),
+        auto_mode_menu_label(&strings, initial.auto_intercept_enabled),
         true,
         None::<&str>,
     )
     .map_err(|e| AppError::ConfigError(format!("Tray menu error: {e}")))?;
+    if let Some(accel) = normalize_tray_accelerator(&initial.toggle_mode_hotkey) {
+        let _ = toggle_auto_intercept.set_accelerator(Some(accel.as_str()));
+    }
 
     let selection_translate = CheckMenuItem::with_id(
         app,
@@ -189,6 +166,9 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
 
     let open_bar = MenuItem::with_id(app, ID_OPEN_BAR, strings.open_bar, true, None::<&str>)
         .map_err(|e| AppError::ConfigError(format!("Tray menu error: {e}")))?;
+    if let Some(accel) = normalize_tray_accelerator(&initial.hotkey) {
+        let _ = open_bar.set_accelerator(Some(accel.as_str()));
+    }
 
     let src_auto = CheckMenuItem::with_id(
         app,
@@ -393,10 +373,22 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
     let sep2 = PredefinedMenuItem::separator(app)
         .map_err(|e| AppError::ConfigError(format!("Tray separator error: {e}")))?;
 
-    let open_settings = MenuItem::with_id(app, ID_OPEN_SETTINGS, strings.settings, true, None::<&str>)
-        .map_err(|e| AppError::ConfigError(format!("Tray menu error: {e}")))?;
-    let quit = MenuItem::with_id(app, ID_QUIT, strings.quit, true, None::<&str>)
-        .map_err(|e| AppError::ConfigError(format!("Tray menu error: {e}")))?;
+    let open_settings = MenuItem::with_id(
+        app,
+        ID_OPEN_SETTINGS,
+        strings.settings,
+        true,
+        Some("CommandOrControl+Comma"),
+    )
+    .map_err(|e| AppError::ConfigError(format!("Tray menu error: {e}")))?;
+    let quit = MenuItem::with_id(
+        app,
+        ID_QUIT,
+        strings.quit,
+        true,
+        Some("CommandOrControl+Q"),
+    )
+    .map_err(|e| AppError::ConfigError(format!("Tray menu error: {e}")))?;
 
     let menu = Menu::with_items(
         app,
@@ -470,8 +462,11 @@ pub fn sync_tray_menu(app: &AppHandle, handles: &TrayMenuHandles, settings: &App
         .set_text(auto_mode_menu_label(
             &strings,
             settings.auto_intercept_enabled,
-            &settings.toggle_mode_hotkey,
         ));
+    let toggle_accel = normalize_tray_accelerator(&settings.toggle_mode_hotkey);
+    let _ = handles
+        .toggle_auto_intercept
+        .set_accelerator(toggle_accel.as_deref());
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         set_macos_tray_title(&tray, settings.auto_intercept_enabled);
     }
@@ -482,6 +477,8 @@ pub fn sync_tray_menu(app: &AppHandle, handles: &TrayMenuHandles, settings: &App
         .set_checked(settings.selection_translate_enabled);
 
     let _ = handles.open_bar.set_text(strings.open_bar);
+    let bar_accel = normalize_tray_accelerator(&settings.hotkey);
+    let _ = handles.open_bar.set_accelerator(bar_accel.as_deref());
     let _ = handles.source_submenu.set_text(strings.chat_input_lang);
     let _ = handles.target_submenu.set_text(strings.chat_output_lang);
     let _ = handles.selection_submenu.set_text(strings.reading_tooltip_lang);
@@ -690,5 +687,30 @@ mod tests {
         assert_eq!(slots.len(), 10);
         assert_eq!(slots[0], "tet");
         assert!(slots.contains(&"vi".to_string()));
+    }
+
+    #[test]
+    fn normalize_tray_accelerator_formats_custom_and_punctuation_shortcuts() {
+        assert_eq!(
+            normalize_tray_accelerator("CommandOrControl+E").as_deref(),
+            Some("CommandOrControl+E")
+        );
+        assert_eq!(
+            normalize_tray_accelerator("CommandOrControl+;").as_deref(),
+            Some("CommandOrControl+Semicolon")
+        );
+        assert_eq!(
+            normalize_tray_accelerator("CommandOrControl+Alt+T").as_deref(),
+            Some("CommandOrControl+Alt+T")
+        );
+        assert_eq!(normalize_tray_accelerator("   "), None);
+    }
+
+    #[test]
+    fn auto_mode_menu_label_excludes_inline_shortcut_parentheses() {
+        let strings = i18n::tray_strings("en");
+        let label = auto_mode_menu_label(&strings, false);
+        assert_eq!(label, "Auto Input Mode: OFF");
+        assert!(!label.contains('('));
     }
 }
