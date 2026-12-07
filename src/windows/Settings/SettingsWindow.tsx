@@ -150,9 +150,68 @@ function formatAcceleratorFromKeyEvent(
   return parts.join("+");
 }
 
+const OPENAI_COMPAT_PRESETS: Array<{
+  label: string;
+  baseUrl: string;
+  model: string;
+}> = [
+  {
+    label: "Ollama (Local / Tailscale)",
+    baseUrl: "http://127.0.0.1:11434/api/chat",
+    model: "qwen3.5:9b",
+  },
+  {
+    label: "LM Studio",
+    baseUrl: "http://127.0.0.1:1234/v1",
+    model: "qwen3.5-9b",
+  },
+  {
+    label: "OpenAI Cloud",
+    baseUrl: "https://api.openai.com/v1",
+    model: "gpt-4o-mini",
+  },
+];
+
+function isLocalOrPrivateEndpointUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname
+      .replace(/^\[|\]$/g, "")
+      .replace(/\.$/, "")
+      .toLowerCase();
+    if (
+      host === "localhost" ||
+      host === "::1" ||
+      host === "host.docker.internal" ||
+      host.endsWith(".localhost") ||
+      host.endsWith(".local") ||
+      host.endsWith(".ts.net")
+    ) {
+      return true;
+    }
+    const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+    if (ipv4Match) {
+      const a = Number(ipv4Match[1]);
+      const b = Number(ipv4Match[2]);
+      if (a === 127 || a === 10) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 169 && b === 254) return true;
+      if (a === 100 && b >= 64 && b <= 127) return true; // Tailscale CGNAT 100.64.0.0/10
+    }
+    if (host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80:")) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function getKeyStatusBadge(
   status: KeyStatus | null,
   activeProvider: ProviderKind,
+  openaiBaseUrl: string,
   t: UiStrings
 ): {
   label: string;
@@ -171,6 +230,15 @@ function getKeyStatusBadge(
     };
   }
   if (!status || !status.hasKey || status.source === "none") {
+    if (
+      activeProvider === "OpenAiCompat" &&
+      isLocalOrPrivateEndpointUrl(openaiBaseUrl)
+    ) {
+      return {
+        label: t.settings.provider.statusBuiltinLocal,
+        toneClass: "status-ok",
+      };
+    }
     return { label: t.settings.provider.statusMissingKey, toneClass: "status-none" };
   }
   if (status.source === "keychain") {
@@ -842,7 +910,12 @@ export function SettingsWindow() {
     }
   };
 
-  const keyBadge = getKeyStatusBadge(keyStatus, settings.activeProvider, t);
+  const keyBadge = getKeyStatusBadge(
+    keyStatus,
+    settings.activeProvider,
+    settings.openaiCompat.baseUrl,
+    t
+  );
   const isBuiltinNoKeyProvider =
     settings.activeProvider === "GoogleFree" ||
     settings.activeProvider === "Offline";
@@ -1089,9 +1162,37 @@ export function SettingsWindow() {
                         },
                       }))
                     }
-                    placeholder="gpt-4o-mini"
+                    placeholder="qwen3.5:9b"
                   />
                 </label>
+
+                <div className="preset-row" aria-label="OpenAI-compatible presets">
+                  <span className="field-hint">
+                    {t.settings.shortcuts.quickPresetsLabel}
+                  </span>
+                  {OPENAI_COMPAT_PRESETS.map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      className={`btn-secondary btn-sm ${
+                        settings.openaiCompat.baseUrl === preset.baseUrl
+                          ? "is-recording"
+                          : ""
+                      }`}
+                      onClick={() =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          openaiCompat: {
+                            baseUrl: preset.baseUrl,
+                            model: preset.model,
+                          },
+                        }))
+                      }
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
 

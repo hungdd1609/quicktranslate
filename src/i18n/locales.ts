@@ -331,7 +331,7 @@ export const UI_LOCALES: Record<UiLocale, UiStrings> = {
         geminiModelLabel: "Gemini Model",
         baseUrlLabel: "Base URL",
         baseUrlHint:
-          "HTTPS is required for remote hosts. http://localhost / http://127.0.0.1 is supported for local Ollama or LM Studio.",
+          "HTTPS is required for public internet hosts. Plain http:// works without an API key for localhost, private LAN (192.168.x.x), and Tailscale (100.x.y.z / *.ts.net) — Ollama automatically runs with thinking disabled (think: false) for fast translation.",
         modelLabel: "Model",
         saveBtn: "Save Provider Settings",
         testBtn: "Test Connection",
@@ -591,7 +591,7 @@ export const UI_LOCALES: Record<UiLocale, UiStrings> = {
         geminiModelLabel: "Model Gemini",
         baseUrlLabel: "Base URL",
         baseUrlHint:
-          "Yêu cầu HTTPS với máy chủ từ xa. Hỗ trợ http://localhost / http://127.0.0.1 cho Ollama hoặc LM Studio.",
+          "Yêu cầu HTTPS với máy chủ Internet công cộng. Hỗ trợ http:// không cần API Key cho localhost, mạng LAN (192.168.x.x) và Tailscale (100.x.y.z / *.ts.net) — Ollama tự động tắt thinking (think: false) để dịch siêu tốc.",
         modelLabel: "Model",
         saveBtn: "Lưu cấu hình nguồn dịch",
         testBtn: "Kiểm tra kết nối",

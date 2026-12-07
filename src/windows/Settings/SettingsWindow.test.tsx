@@ -163,17 +163,29 @@ describe("SettingsWindow", () => {
     });
     expect(screen.getByText("Missing Key")).toBeInTheDocument();
 
-    // Switch to OpenAI-Compatible and verify localhost/HTTPS hint
+    // Switch to OpenAI-Compatible and verify localhost/LAN/Tailscale hint & preset
     fireEvent.click(screen.getByRole("radio", { name: /OpenAI-Compatible/i }));
     await waitFor(() => {
       expect(ipc.getKeyStatus).toHaveBeenCalledWith("OpenAiCompat");
     });
+    const baseUrlInput = screen.getByLabelText(
+      "OpenAI-compatible base URL"
+    ) as HTMLInputElement;
+    expect(baseUrlInput).toBeInTheDocument();
     expect(
-      screen.getByLabelText("OpenAI-compatible base URL")
+      screen.getByText(/HTTPS is required for public internet hosts/i)
     ).toBeInTheDocument();
-    expect(
-      screen.getByText(/HTTPS is required for remote hosts/i)
-    ).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Ollama (Local / Tailscale)" })
+    );
+    expect(baseUrlInput.value).toBe("http://127.0.0.1:11434/api/chat");
+    expect(screen.getByText("Built-in Local")).toBeInTheDocument();
+
+    fireEvent.change(baseUrlInput, {
+      target: { value: "http://100.76.152.91:11434/api/chat" },
+    });
+    expect(screen.getByText("Built-in Local")).toBeInTheDocument();
   });
 
   it("toggles ON / OFF Input Mode in Shortcuts & Behavior tab", async () => {

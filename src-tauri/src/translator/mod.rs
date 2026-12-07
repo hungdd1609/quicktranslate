@@ -18,6 +18,7 @@ use crate::translator::google_free::GoogleFreeTranslator;
 use crate::translator::openai_compat::OpenAiCompatibleTranslator;
 
 pub const TRANSLATION_TIMEOUT: Duration = Duration::from_secs(8);
+pub const LOCAL_LLM_TRANSLATION_TIMEOUT: Duration = Duration::from_secs(25);
 
 #[derive(Debug, Clone)]
 pub struct TranslateRequest {
@@ -52,6 +53,10 @@ impl TranslateResponse {
 pub trait Translator: Send + Sync {
     fn kind(&self) -> ProviderKind;
     fn model(&self) -> &str;
+
+    fn default_timeout(&self) -> Duration {
+        TRANSLATION_TIMEOUT
+    }
 
     async fn translate(
         &self,
@@ -144,12 +149,12 @@ pub fn build_translator_for_provider(
             )?))
         }
         ProviderKind::OpenAiCompat => {
-            let effective_client = if openai_compat::is_loopback_url(&settings.openai_compat.base_url)
-            {
-                build_http_client(true, false)?
-            } else {
-                client.clone()
-            };
+            let effective_client =
+                if openai_compat::is_local_or_private_url(&settings.openai_compat.base_url) {
+                    build_http_client(true, false)?
+                } else {
+                    client.clone()
+                };
             Ok(Box::new(OpenAiCompatibleTranslator::new(
                 effective_client,
                 settings.openai_compat.base_url.clone(),
@@ -164,13 +169,13 @@ pub fn build_translator_for_provider(
     }
 }
 
-/// Validates input, enforces `8s` hard timeout + cancellation, and emits redacted telemetry.
+/// Validates input, enforces provider timeout + cancellation, and emits redacted telemetry.
 pub async fn execute_translation(
     translator: &(impl Translator + ?Sized),
     req: TranslateRequest,
     cancel: CancellationToken,
 ) -> Result<TranslateResponse, AppError> {
-    execute_translation_with_timeout(translator, req, cancel, TRANSLATION_TIMEOUT).await
+    execute_translation_with_timeout(translator, req, cancel, translator.default_timeout()).await
 }
 
 pub async fn execute_translation_with_timeout(
@@ -332,18 +337,23 @@ mod tests {
     }
 
     #[test]
-    fn openai_compat_endpoint_validation_enforces_https_except_loopback() {
-        // Reject non-loopback plain HTTP
-        assert!(matches!(
-            validate_endpoint_url("http://192.168.1.50:8000/v1"),
-            Err(AppError::InvalidEndpoint(_))
-        ));
+    fn openai_compat_endpoint_validation_enforces_https_except_local_lan_and_tailscale() {
+        // Reject public internet plain HTTP
         assert!(matches!(
             validate_endpoint_url("http://api.example.com/v1"),
             Err(AppError::InvalidEndpoint(_))
         ));
+        assert!(matches!(
+            validate_endpoint_url("http://93.184.216.34:8000/v1"),
+            Err(AppError::InvalidEndpoint(_))
+        ));
+        // 100.128.0.1 is outside Tailscale CGNAT 100.64.0.0/10 -> must be rejected over plain HTTP
+        assert!(matches!(
+            validate_endpoint_url("http://100.128.0.1:11434/v1"),
+            Err(AppError::InvalidEndpoint(_))
+        ));
 
-        // Permit loopback HTTP
+        // Permit loopback, private LAN, and Tailscale CGNAT / MagicDNS HTTP
         assert_eq!(
             validate_endpoint_url("http://127.0.0.1:11434/v1").expect("127.0.0.1"),
             "http://127.0.0.1:11434/v1"
@@ -356,11 +366,60 @@ mod tests {
             validate_endpoint_url("http://[::1]:8080/v1").expect("::1"),
             "http://[::1]:8080/v1"
         );
+        assert_eq!(
+            validate_endpoint_url("http://192.168.1.50:11434/v1").expect("private LAN"),
+            "http://192.168.1.50:11434/v1"
+        );
+        assert_eq!(
+            validate_endpoint_url("http://100.76.152.91:11434/api/chat").expect("Tailscale CGNAT"),
+            "http://100.76.152.91:11434/api/chat"
+        );
+        assert_eq!(
+            validate_endpoint_url("http://macmini.tailnet.ts.net:11434").expect("Tailscale MagicDNS"),
+            "http://macmini.tailnet.ts.net:11434"
+        );
 
         // Permit remote HTTPS
         assert_eq!(
             validate_endpoint_url("https://llm.corp.example/v1").expect("https"),
             "https://llm.corp.example/v1"
+        );
+    }
+
+    #[tokio::test]
+    async fn ollama_native_api_chat_sends_think_false_and_strips_think_tags() {
+        let server = MockServer::start().await;
+
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "message": {
+                    "role": "assistant",
+                    "content": "<think>\ninternal reasoning\n</think>\nHello from Mac mini Ollama!"
+                }
+            })))
+            .mount(&server)
+            .await;
+
+        let translator = OpenAiCompatibleTranslator::new(
+            test_client(),
+            format!("{}/api/chat", server.uri()),
+            "qwen3.5:9b".into(),
+            None,
+        )
+        .expect("ollama native endpoint");
+
+        let resp = execute_translation(
+            &translator,
+            sample_req("Xin chào"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("translate via /api/chat");
+
+        assert_eq!(
+            resp.translated_text.expose_secret(),
+            "Hello from Mac mini Ollama!"
         );
     }
 

@@ -17,9 +17,10 @@ use crate::secrets::SecretManager;
 use crate::telemetry::SecretText;
 use crate::translator::gemini::{validate_gemini_model, DEFAULT_GEMINI_BASE_URL};
 use crate::translator::google_free::{percent_encode_rfc3986, DEFAULT_GOOGLE_FREE_BASE_URL};
-use crate::translator::openai_compat::{is_loopback_url, validate_endpoint_url};
+use crate::translator::openai_compat::{is_local_or_private_url, OpenAiCompatibleTranslator};
 use crate::translator::{
     build_http_client_inner, build_translator_for_provider, execute_translation, TranslateRequest,
+    LOCAL_LLM_TRANSLATION_TIMEOUT,
 };
 
 pub const DEFAULT_FREE_DICT_BASE_URL: &str = "https://api.dictionaryapi.dev";
@@ -759,72 +760,26 @@ async fn query_llm_raw(
             Ok(text)
         }
         ProviderKind::OpenAiCompat => {
-            let base_url = validate_endpoint_url(&settings.openai_compat.base_url)?;
-            let effective_client = if is_loopback_url(&base_url) {
-                build_http_client_inner(Some(LOOKUP_TIMEOUT), true, false)?
+            let is_local = is_local_or_private_url(&settings.openai_compat.base_url);
+            let timeout = if is_local {
+                LOCAL_LLM_TRANSLATION_TIMEOUT
+            } else {
+                LOOKUP_TIMEOUT
+            };
+            let effective_client = if is_local {
+                build_http_client_inner(Some(timeout), true, false)?
             } else {
                 client.clone()
             };
-            let endpoint = if base_url.ends_with("/chat/completions") {
-                base_url
-            } else {
-                format!("{base_url}/chat/completions")
-            };
-            let body = serde_json::json!({
-                "model": settings.openai_compat.model,
-                "temperature": 0.2,
-                "messages": [
-                    { "role": "system", "content": system_prompt },
-                    { "role": "user", "content": user_prompt }
-                ]
-            });
-            let mut req_builder = effective_client.post(endpoint).json(&body);
-            if let Some(k) = api_key.filter(|s| !s.trim().is_empty()) {
-                req_builder = req_builder.bearer_auth(k.trim());
-            } else if !is_loopback_url(&settings.openai_compat.base_url) {
-                return Err(AppError::MissingApiKey {
-                    provider: ProviderKind::OpenAiCompat.display_name().to_string(),
-                });
-            }
-            let resp = req_builder.send().await.map_err(|e| {
-                if e.is_timeout() {
-                    AppError::Timeout
-                } else {
-                    AppError::NetworkUnavailable(
-                        "Cannot reach translation service. Check your network or endpoint URL."
-                            .into(),
-                    )
-                }
-            })?;
-            let status = resp.status();
-            if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
-                return Err(AppError::AuthFailed(
-                    "API key was rejected (401/403). Verify your key in Settings.".into(),
-                ));
-            }
-            if status == StatusCode::TOO_MANY_REQUESTS {
-                return Err(AppError::RateLimited);
-            }
-            if !status.is_success() {
-                return Err(AppError::ProviderError(format!(
-                    "Endpoint returned status {}.",
-                    status.as_u16()
-                )));
-            }
-            let json: serde_json::Value = resp.json().await.map_err(|_| {
-                AppError::ProviderError(
-                    "Translation endpoint returned an unexpected response format.".into(),
-                )
-            })?;
-            let text = json["choices"][0]["message"]["content"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string();
-            if text.trim().is_empty() {
-                return Err(AppError::ProviderError(
-                    "Endpoint returned an empty dictionary response.".into(),
-                ));
-            }
+            let translator = OpenAiCompatibleTranslator::new(
+                effective_client,
+                settings.openai_compat.base_url.clone(),
+                settings.openai_compat.model.clone(),
+                api_key,
+            )?;
+            let text = translator
+                .complete_chat(system_prompt, user_prompt, &CancellationToken::new())
+                .await?;
             Ok(text)
         }
         ProviderKind::GoogleFree | ProviderKind::Offline => Err(AppError::ConfigError(
@@ -1080,8 +1035,15 @@ async fn lookup_word_llm(
     );
     let user_prompt = format!("<source_word>\n{word}\n</source_word>");
 
+    let lookup_timeout = if settings.active_provider == ProviderKind::OpenAiCompat
+        && is_local_or_private_url(&settings.openai_compat.base_url)
+    {
+        LOCAL_LLM_TRANSLATION_TIMEOUT
+    } else {
+        LOOKUP_TIMEOUT
+    };
     let raw_llm = tokio::time::timeout(
-        LOOKUP_TIMEOUT,
+        lookup_timeout,
         query_llm_raw(http_client, settings, secrets, &system_prompt, &user_prompt),
     )
     .await
