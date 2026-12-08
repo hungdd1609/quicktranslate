@@ -100,6 +100,10 @@ fn default_toggle_mode_hotkey() -> String {
     "CommandOrControl+;".to_string()
 }
 
+fn default_toggle_selection_hotkey() -> String {
+    "CommandOrControl+Shift+E".to_string()
+}
+
 fn default_selection_target_lang() -> String {
     "vi".to_string()
 }
@@ -117,6 +121,8 @@ pub struct AppSettings {
     pub hotkey: String,
     #[serde(default = "default_toggle_mode_hotkey")]
     pub toggle_mode_hotkey: String,
+    #[serde(default = "default_toggle_selection_hotkey")]
+    pub toggle_selection_hotkey: String,
     #[serde(default = "default_true")]
     pub auto_intercept_enabled: bool,
     #[serde(default = "default_true")]
@@ -148,6 +154,7 @@ impl Default for AppSettings {
             ui_language: default_ui_language(),
             hotkey: "CommandOrControl+Alt+T".to_string(),
             toggle_mode_hotkey: default_toggle_mode_hotkey(),
+            toggle_selection_hotkey: default_toggle_selection_hotkey(),
             auto_intercept_enabled: true,
             selection_translate_enabled: true,
             selection_target_lang: default_selection_target_lang(),
@@ -255,6 +262,11 @@ impl AppSettings {
             self.toggle_mode_hotkey = default_toggle_mode_hotkey();
         } else {
             self.toggle_mode_hotkey = self.toggle_mode_hotkey.trim().to_string();
+        }
+        if self.toggle_selection_hotkey.trim().is_empty() {
+            self.toggle_selection_hotkey = default_toggle_selection_hotkey();
+        } else {
+            self.toggle_selection_hotkey = self.toggle_selection_hotkey.trim().to_string();
         }
         self.source_lang = normalize_source_lang(&self.source_lang);
         self.target_lang = normalize_target_lang(&self.target_lang);
@@ -571,6 +583,7 @@ mod tests {
             ui_language: "vi".to_string(),
             hotkey: "CommandOrControl+Shift+Space".to_string(),
             toggle_mode_hotkey: "CommandOrControl+'".to_string(),
+            toggle_selection_hotkey: "CommandOrControl+Shift+E".to_string(),
             auto_intercept_enabled: false,
             selection_translate_enabled: false,
             selection_target_lang: "ja".to_string(),
@@ -608,6 +621,7 @@ mod tests {
 
         let raw = fs::read_to_string(&path).expect("read json");
         assert!(raw.contains("\"uiLanguage\""));
+        assert!(raw.contains("\"toggleSelectionHotkey\""));
         assert!(raw.contains("\"autoInterceptEnabled\""));
         assert!(raw.contains("\"selectionTranslateEnabled\""));
         assert!(raw.contains("\"selectionTargetLang\""));

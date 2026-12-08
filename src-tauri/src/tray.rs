@@ -13,9 +13,22 @@ use crate::language_catalog::{
 use crate::orchestrator::{self, AppState};
 
 #[cfg(target_os = "macos")]
-const TRAY_ICON_BYTES: &[u8] = include_bytes!("../icons/tray-icon-macos.png");
+const TRAY_ICON_BOTH_ON: &[u8] = include_bytes!("../icons/tray-macos-both-on.png");
+#[cfg(target_os = "macos")]
+const TRAY_ICON_INPUT_ON: &[u8] = include_bytes!("../icons/tray-macos-input-on.png");
+#[cfg(target_os = "macos")]
+const TRAY_ICON_SCAN_ON: &[u8] = include_bytes!("../icons/tray-macos-scan-on.png");
+#[cfg(target_os = "macos")]
+const TRAY_ICON_BOTH_OFF: &[u8] = include_bytes!("../icons/tray-macos-both-off.png");
+
 #[cfg(not(target_os = "macos"))]
-const TRAY_ICON_BYTES: &[u8] = include_bytes!("../icons/tray-icon.png");
+const TRAY_ICON_BOTH_ON: &[u8] = include_bytes!("../icons/tray-win-both-on.png");
+#[cfg(not(target_os = "macos"))]
+const TRAY_ICON_INPUT_ON: &[u8] = include_bytes!("../icons/tray-win-input-on.png");
+#[cfg(not(target_os = "macos"))]
+const TRAY_ICON_SCAN_ON: &[u8] = include_bytes!("../icons/tray-win-scan-on.png");
+#[cfg(not(target_os = "macos"))]
+const TRAY_ICON_BOTH_OFF: &[u8] = include_bytes!("../icons/tray-win-both-off.png");
 const TRAY_ID: &str = "quicktranslate-tray";
 const TRAY_LANG_SLOT_COUNT: usize = 10;
 
@@ -128,15 +141,37 @@ fn auto_mode_menu_label(strings: &TrayStrings, enabled: bool) -> &'static str {
     }
 }
 
-fn set_macos_tray_title(tray: &tauri::tray::TrayIcon<Wry>, enabled: bool) {
+fn tray_icon_bytes(input_on: bool, scan_on: bool) -> &'static [u8] {
+    match (input_on, scan_on) {
+        (true, true) => TRAY_ICON_BOTH_ON,
+        (true, false) => TRAY_ICON_INPUT_ON,
+        (false, true) => TRAY_ICON_SCAN_ON,
+        (false, false) => TRAY_ICON_BOTH_OFF,
+    }
+}
+
+fn format_tray_tooltip(input_on: bool, scan_on: bool) -> String {
+    format!(
+        "QuickTranslate — Input: {} • Scan: {}",
+        if input_on { "ON" } else { "OFF" },
+        if scan_on { "ON" } else { "OFF" }
+    )
+}
+
+fn sync_tray_visual_indicator(
+    tray: &tauri::tray::TrayIcon<Wry>,
+    input_on: bool,
+    scan_on: bool,
+) {
+    if let Ok(icon) = tauri::image::Image::from_bytes(tray_icon_bytes(input_on, scan_on)) {
+        let _ = tray.set_icon(Some(icon));
+        let _ = tray.set_icon_as_template(cfg!(target_os = "macos"));
+    }
     #[cfg(target_os = "macos")]
     {
-        let _ = tray.set_title(Some(if enabled { "ON" } else { "OFF" }));
+        let _ = tray.set_title(Option::<&str>::None);
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (tray, enabled);
-    }
+    let _ = tray.set_tooltip(Some(format_tray_tooltip(input_on, scan_on)));
 }
 
 pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandles, AppError> {
@@ -163,6 +198,9 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
         None::<&str>,
     )
     .map_err(|e| AppError::ConfigError(format!("Tray menu error: {e}")))?;
+    if let Some(accel) = normalize_tray_accelerator(&initial.toggle_selection_hotkey) {
+        let _ = selection_translate.set_accelerator(Some(accel.as_str()));
+    }
 
     let open_bar = MenuItem::with_id(app, ID_OPEN_BAR, strings.open_bar, true, None::<&str>)
         .map_err(|e| AppError::ConfigError(format!("Tray menu error: {e}")))?;
@@ -409,13 +447,19 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
     )
     .map_err(|e| AppError::ConfigError(format!("Tray build error: {e}")))?;
 
-    let icon = tauri::image::Image::from_bytes(TRAY_ICON_BYTES)
-        .map_err(|e| AppError::ConfigError(format!("Tray icon load error: {e}")))?;
+    let icon = tauri::image::Image::from_bytes(tray_icon_bytes(
+        initial.auto_intercept_enabled,
+        initial.selection_translate_enabled,
+    ))
+    .map_err(|e| AppError::ConfigError(format!("Tray icon load error: {e}")))?;
 
     let tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
         .icon_as_template(cfg!(target_os = "macos"))
-        .tooltip("QuickTranslate")
+        .tooltip(format_tray_tooltip(
+            initial.auto_intercept_enabled,
+            initial.selection_translate_enabled,
+        ))
         .menu(&menu)
         .on_menu_event(|app, event| {
             handle_tray_menu_event(app, event.id().as_ref());
@@ -423,7 +467,7 @@ pub fn init_tray(app: &AppHandle, initial: &AppSettings) -> Result<TrayMenuHandl
         .build(app)
         .map_err(|e| AppError::ConfigError(format!("Tray icon creation error: {e}")))?;
 
-    set_macos_tray_title(&tray, initial.auto_intercept_enabled);
+    let _ = tray;
 
     Ok(TrayMenuHandles {
         toggle_auto_intercept,
@@ -468,13 +512,21 @@ pub fn sync_tray_menu(app: &AppHandle, handles: &TrayMenuHandles, settings: &App
         .toggle_auto_intercept
         .set_accelerator(toggle_accel.as_deref());
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        set_macos_tray_title(&tray, settings.auto_intercept_enabled);
+        sync_tray_visual_indicator(
+            &tray,
+            settings.auto_intercept_enabled,
+            settings.selection_translate_enabled,
+        );
     }
 
     let _ = handles.selection_translate.set_text(strings.selection_tooltip);
     let _ = handles
         .selection_translate
         .set_checked(settings.selection_translate_enabled);
+    let sel_accel = normalize_tray_accelerator(&settings.toggle_selection_hotkey);
+    let _ = handles
+        .selection_translate
+        .set_accelerator(sel_accel.as_deref());
 
     let _ = handles.open_bar.set_text(strings.open_bar);
     let bar_accel = normalize_tray_accelerator(&settings.hotkey);
@@ -712,5 +764,22 @@ mod tests {
         let label = auto_mode_menu_label(&strings, false);
         assert_eq!(label, "Auto Input Mode: OFF");
         assert!(!label.contains('('));
+    }
+
+    #[test]
+    fn tray_icon_bytes_and_tooltip_cover_all_four_mode_states() {
+        let b_both = tray_icon_bytes(true, true);
+        let b_in = tray_icon_bytes(true, false);
+        let b_scan = tray_icon_bytes(false, true);
+        let b_off = tray_icon_bytes(false, false);
+
+        assert!(!b_both.is_empty());
+        assert_ne!(b_both, b_in);
+        assert_ne!(b_in, b_scan);
+        assert_ne!(b_scan, b_off);
+        assert_eq!(
+            format_tray_tooltip(false, true),
+            "QuickTranslate — Input: OFF • Scan: ON"
+        );
     }
 }

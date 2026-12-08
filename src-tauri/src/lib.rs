@@ -119,6 +119,16 @@ pub fn run() {
                 tracing::warn!(error = %err.code(), "initial_toggle_hotkey_registration_failed");
             }
 
+            if let Err(err) = orchestrator::register_toggle_selection_shortcut(
+                app.handle(),
+                &initial_settings.toggle_selection_hotkey,
+            ) {
+                tracing::warn!(
+                    error = %err.code(),
+                    "initial_toggle_selection_hotkey_registration_failed"
+                );
+            }
+
             orchestrator::sync_autostart(app.handle(), initial_settings.auto_start_enabled);
 
             if (initial_settings.selection_translate_enabled

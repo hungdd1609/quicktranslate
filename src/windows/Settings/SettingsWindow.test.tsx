@@ -603,6 +603,18 @@ describe("SettingsWindow", () => {
       expect(ipc.setSelectionTranslate).toHaveBeenCalledWith(false);
     });
 
+    const scanShortcutInput = screen.getByLabelText(
+      "Toggle selection scan shortcut"
+    ) as HTMLInputElement;
+    expect(scanShortcutInput.value).toBe("CommandOrControl+Shift+E");
+
+    fireEvent.click(
+      screen.getByLabelText(
+        "Set selection scan shortcut CommandOrControl+Alt+S"
+      )
+    );
+    expect(scanShortcutInput.value).toBe("CommandOrControl+Alt+S");
+
     const langBtn = screen.getByLabelText("Tooltip translation language");
     expect(langBtn).toHaveTextContent("Vietnamese");
 
@@ -619,6 +631,7 @@ describe("SettingsWindow", () => {
         expect.objectContaining({
           targetLang: "en",
           selectionTargetLang: "ja",
+          toggleSelectionHotkey: "CommandOrControl+Alt+S",
         })
       );
     });

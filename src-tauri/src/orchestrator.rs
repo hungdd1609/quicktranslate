@@ -53,6 +53,7 @@ pub struct AppState {
     pub target_window: Mutex<Option<TargetWindowHandle>>,
     pub active_hotkey: Mutex<Option<String>>,
     pub active_toggle_hotkey: Mutex<Option<String>>,
+    pub active_selection_hotkey: Mutex<Option<String>>,
     pub pre_expand_position: Mutex<Option<WindowPosition>>,
     pub tray_handles: Mutex<Option<TrayMenuHandles>>,
     pub last_selection_event: Mutex<Option<SelectionEventPayload>>,
@@ -91,6 +92,7 @@ impl AppState {
             target_window: Mutex::new(None),
             active_hotkey: Mutex::new(None),
             active_toggle_hotkey: Mutex::new(None),
+            active_selection_hotkey: Mutex::new(None),
             pre_expand_position: Mutex::new(None),
             tray_handles: Mutex::new(None),
             last_selection_event: Mutex::new(None),
@@ -174,12 +176,17 @@ pub fn parse_shortcut(raw: &str) -> Result<Shortcut, AppError> {
     })
 }
 
-pub fn ensure_distinct_hotkeys(bar_hotkey: &str, toggle_hotkey: &str) -> Result<(), AppError> {
+pub fn ensure_distinct_hotkeys(
+    bar_hotkey: &str,
+    toggle_hotkey: &str,
+    toggle_selection_hotkey: &str,
+) -> Result<(), AppError> {
     let s1 = parse_shortcut(bar_hotkey)?;
     let s2 = parse_shortcut(toggle_hotkey)?;
-    if s1 == s2 {
+    let s3 = parse_shortcut(toggle_selection_hotkey)?;
+    if s1 == s2 || s1 == s3 || s2 == s3 {
         return Err(AppError::ShortcutConflict(
-            "Floating Bar hotkey and ON/OFF Toggle hotkey cannot be the same.".into(),
+            "Floating Bar, Auto Input Toggle, and Selection Scan Toggle shortcuts must all be distinct.".into(),
         ));
     }
     Ok(())
@@ -252,6 +259,16 @@ pub fn register_toggle_mode_shortcut(app: &AppHandle, hotkey: &str) -> Result<()
     )
 }
 
+pub fn register_toggle_selection_shortcut(app: &AppHandle, hotkey: &str) -> Result<(), AppError> {
+    let state = app.state::<AppState>();
+    swap_shortcut_registration(
+        app,
+        &state.active_selection_hotkey,
+        hotkey,
+        handle_toggle_selection_hotkey,
+    )
+}
+
 pub fn sync_autostart(app: &AppHandle, enabled: bool) {
     let manager = app.autolaunch();
     let is_enabled = manager.is_enabled().unwrap_or(false);
@@ -299,6 +316,17 @@ pub fn handle_toggle_mode_hotkey(app: &AppHandle) {
                 }
             }
         }
+    }
+}
+
+pub fn handle_toggle_selection_hotkey(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let current = state
+        .current_settings()
+        .map(|s| s.selection_translate_enabled)
+        .unwrap_or(true);
+    if let Err(err) = set_selection_translate(app, !current) {
+        tracing::warn!(error = %err.code(), "toggle_selection_hotkey_save_failed");
     }
 }
 
@@ -525,15 +553,34 @@ pub fn save_settings(app: &AppHandle, new_settings: AppSettings) -> Result<AppSe
     let previous = state.current_settings()?;
     let normalized = new_settings.normalized();
 
-    ensure_distinct_hotkeys(&normalized.hotkey, &normalized.toggle_mode_hotkey)?;
+    ensure_distinct_hotkeys(
+        &normalized.hotkey,
+        &normalized.toggle_mode_hotkey,
+        &normalized.toggle_selection_hotkey,
+    )?;
 
     let hotkey_changed = previous.hotkey != normalized.hotkey;
     if hotkey_changed {
         register_global_shortcut(app, &normalized.hotkey)?;
     }
 
-    if previous.toggle_mode_hotkey != normalized.toggle_mode_hotkey {
+    let toggle_changed = previous.toggle_mode_hotkey != normalized.toggle_mode_hotkey;
+    if toggle_changed {
         if let Err(err) = register_toggle_mode_shortcut(app, &normalized.toggle_mode_hotkey) {
+            if hotkey_changed {
+                let _ = register_global_shortcut(app, &previous.hotkey);
+            }
+            return Err(err);
+        }
+    }
+
+    if previous.toggle_selection_hotkey != normalized.toggle_selection_hotkey {
+        if let Err(err) =
+            register_toggle_selection_shortcut(app, &normalized.toggle_selection_hotkey)
+        {
+            if toggle_changed {
+                let _ = register_toggle_mode_shortcut(app, &previous.toggle_mode_hotkey);
+            }
             if hotkey_changed {
                 let _ = register_global_shortcut(app, &previous.hotkey);
             }
@@ -1179,10 +1226,26 @@ mod tests {
         assert!(parse_shortcut("CommandOrControl+'").is_ok());
         assert!(parse_shortcut("CommandOrControl+E").is_ok());
 
-        let dup = ensure_distinct_hotkeys("CommandOrControl+;", "CommandOrControl+Semicolon");
+        let dup = ensure_distinct_hotkeys(
+            "CommandOrControl+;",
+            "CommandOrControl+Semicolon",
+            "CommandOrControl+Shift+E",
+        );
         assert!(matches!(dup, Err(AppError::ShortcutConflict(_))));
 
-        assert!(ensure_distinct_hotkeys("CommandOrControl+Alt+T", "CommandOrControl+;").is_ok());
+        let dup_sel = ensure_distinct_hotkeys(
+            "CommandOrControl+Alt+T",
+            "CommandOrControl+E",
+            "CommandOrControl+E",
+        );
+        assert!(matches!(dup_sel, Err(AppError::ShortcutConflict(_))));
+
+        assert!(ensure_distinct_hotkeys(
+            "CommandOrControl+Alt+T",
+            "CommandOrControl+;",
+            "CommandOrControl+Shift+E"
+        )
+        .is_ok());
     }
 
     #[test]

@@ -56,6 +56,7 @@ import {
   type ProviderKind,
   type Tone,
   type UiLanguage,
+  type UiLocale,
 } from "../../lib/types";
 
 const VALID_TABS: SettingsTab[] = [
@@ -101,6 +102,57 @@ const TOGGLE_MODE_PRESETS = [
   "CommandOrControl+'",
   "CommandOrControl+E",
 ];
+const TOGGLE_SELECTION_PRESETS = [
+  "CommandOrControl+Shift+E",
+  "CommandOrControl+Alt+S",
+  "CommandOrControl+'",
+];
+
+const SELECTION_SHORTCUT_COPY: Record<
+  UiLocale,
+  { label: string; hint: string }
+> = {
+  en: {
+    label: "Selection Scan Toggle Shortcut (ON / OFF)",
+    hint: "Toggles highlight-to-translate instantly and updates the bottom pill on the Menu Bar / Tray icon.",
+  },
+  vi: {
+    label: "Phím tắt Bật / Tắt Quét dịch bôi đen",
+    hint: "Bật/tắt nhanh chế độ bôi đen chuột để dịch và cập nhật ngay viên trạng thái tầng dưới trên Icon thanh Menu Bar / Khay hệ thống.",
+  },
+  "zh-CN": {
+    label: "划词翻译开关快捷键 (ON / OFF)",
+    hint: "一键切换鼠标划词翻译，并同步更新菜单栏/托盘图标下层状态指示。",
+  },
+  ja: {
+    label: "マウス選択翻訳の切替ショートカット (ON / OFF)",
+    hint: "選択テキスト翻訳を即座に切り替え、メニューバー/トレイアイコン下段の表示を更新します。",
+  },
+  ko: {
+    label: "마우스 드래그 번역 전환 단축키 (ON / OFF)",
+    hint: "드래그 번역을 즉시 켜거나 끄며 메뉴 막대/트레이 아이콘 하단 표시를 업데이트합니다.",
+  },
+  es: {
+    label: "Atajo para activar/desactivar escaneo de selección",
+    hint: "Alterna al instante la traducción al seleccionar texto y actualiza el indicador inferior del icono.",
+  },
+  fr: {
+    label: "Raccourci d’activation de la traduction par sélection",
+    hint: "Active/désactive instantanément la traduction au surlignage et met à jour l’indicateur inférieur de l’icône.",
+  },
+  pt: {
+    label: "Atalho para ativar/desativar tradução por seleção",
+    hint: "Alterna instantaneamente a tradução ao selecionar texto e atualiza o indicador inferior no ícone.",
+  },
+  ru: {
+    label: "Горячая клавиша перевода выделением (ВКЛ / ВЫКЛ)",
+    hint: "Мгновенно переключает перевод выделенного текста и обновляет нижний индикатор значка.",
+  },
+  id: {
+    label: "Pintasan Aktif/Nonaktif Terjemahan Sorot Teks",
+    hint: "Mengaktifkan/menonaktifkan terjemahan sorot mouse secara instan dan memperbarui indikator bawah ikon.",
+  },
+};
 
 function formatAcceleratorFromKeyEvent(
   e: React.KeyboardEvent<HTMLElement>
@@ -274,6 +326,8 @@ export function SettingsWindow() {
 
   const [isRecordingHotkey, setIsRecordingHotkey] = useState(false);
   const [isRecordingToggleHotkey, setIsRecordingToggleHotkey] = useState(false);
+  const [isRecordingSelectionHotkey, setIsRecordingSelectionHotkey] =
+    useState(false);
   const [settingsLangPicker, setSettingsLangPicker] = useState<
     "source" | "target" | "selection" | null
   >(null);
@@ -709,12 +763,36 @@ export function SettingsWindow() {
     }
   };
 
+  const handleSelectionHotkeyKeyDown = (
+    e: React.KeyboardEvent<HTMLButtonElement>
+  ) => {
+    if (!isRecordingSelectionHotkey) {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (e.key === "Escape") {
+      setIsRecordingSelectionHotkey(false);
+      return;
+    }
+
+    const combo = formatAcceleratorFromKeyEvent(e);
+    if (combo) {
+      setSettings((prev) => ({ ...prev, toggleSelectionHotkey: combo }));
+      setIsRecordingSelectionHotkey(false);
+      setErrorMessage(null);
+    }
+  };
+
   const handleSaveBehaviorSettings = async () => {
     setErrorMessage(null);
     setStatusMessage(null);
     setIsSavingSettings(true);
     const previousHotkey = lastSavedSettingsRef.current.hotkey;
     const previousToggleHotkey = lastSavedSettingsRef.current.toggleModeHotkey;
+    const previousSelectionHotkey =
+      lastSavedSettingsRef.current.toggleSelectionHotkey;
 
     try {
       const saved = await saveSettings(settings);
@@ -733,6 +811,7 @@ export function SettingsWindow() {
         ...prev,
         hotkey: previousHotkey,
         toggleModeHotkey: previousToggleHotkey,
+        toggleSelectionHotkey: previousSelectionHotkey,
       }));
       setErrorMessage(parsed.message);
     } finally {
@@ -1332,6 +1411,7 @@ export function SettingsWindow() {
                     className={`btn-secondary ${isRecordingToggleHotkey ? "is-recording" : ""}`}
                     onClick={() => {
                       setIsRecordingHotkey(false);
+                      setIsRecordingSelectionHotkey(false);
                       setIsRecordingToggleHotkey((v) => !v);
                     }}
                     onBlur={() => setIsRecordingToggleHotkey(false)}
@@ -1413,7 +1493,11 @@ export function SettingsWindow() {
                     type="button"
                     aria-label="Record hotkey"
                     className={`btn-secondary ${isRecordingHotkey ? "is-recording" : ""}`}
-                    onClick={() => setIsRecordingHotkey((v) => !v)}
+                    onClick={() => {
+                      setIsRecordingToggleHotkey(false);
+                      setIsRecordingSelectionHotkey(false);
+                      setIsRecordingHotkey((v) => !v);
+                    }}
                     onBlur={() => setIsRecordingHotkey(false)}
                     onKeyDown={handleHotkeyKeyDown}
                   >
@@ -1518,6 +1602,98 @@ export function SettingsWindow() {
                     }}
                   />
                 </label>
+
+                <div className="form-field">
+                  <span className="field-label">
+                    {SELECTION_SHORTCUT_COPY[uiLocale].label}
+                  </span>
+                  <div className="hotkey-row">
+                    <input
+                      type="text"
+                      aria-label="Toggle selection scan shortcut"
+                      className="text-input"
+                      value={settings.toggleSelectionHotkey}
+                      onChange={(e) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          toggleSelectionHotkey: e.target.value,
+                        }))
+                      }
+                    />
+                    <button
+                      type="button"
+                      aria-label="Record selection scan shortcut"
+                      className={`btn-secondary ${isRecordingSelectionHotkey ? "is-recording" : ""}`}
+                      onClick={() => {
+                        setIsRecordingHotkey(false);
+                        setIsRecordingToggleHotkey(false);
+                        setIsRecordingSelectionHotkey((v) => !v);
+                      }}
+                      onBlur={() => setIsRecordingSelectionHotkey(false)}
+                      onKeyDown={handleSelectionHotkeyKeyDown}
+                    >
+                      {isRecordingSelectionHotkey
+                        ? t.settings.shortcuts.stopRecordingBtn
+                        : t.settings.shortcuts.recordShortcutBtn}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      onClick={() =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          toggleSelectionHotkey:
+                            DEFAULT_SETTINGS.toggleSelectionHotkey,
+                        }))
+                      }
+                    >
+                      {t.common.reset}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Save selection scan shortcut"
+                      className="btn-primary"
+                      disabled={isSavingSettings}
+                      onClick={() => {
+                        void handleSaveBehaviorSettings();
+                      }}
+                    >
+                      {t.settings.shortcuts.saveShortcutBtn}
+                    </button>
+                  </div>
+                  <div
+                    className="preset-row"
+                    aria-label="Selection scan shortcut presets"
+                  >
+                    <span className="field-hint">
+                      {t.settings.shortcuts.quickPresetsLabel}
+                    </span>
+                    {TOGGLE_SELECTION_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        className={`btn-secondary btn-sm ${
+                          settings.toggleSelectionHotkey === preset
+                            ? "is-recording"
+                            : ""
+                        }`}
+                        aria-label={`Set selection scan shortcut ${preset}`}
+                        title={preset}
+                        onClick={() =>
+                          setSettings((prev) => ({
+                            ...prev,
+                            toggleSelectionHotkey: preset,
+                          }))
+                        }
+                      >
+                        {formatShortcutDisplay(preset)}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="field-hint">
+                    {SELECTION_SHORTCUT_COPY[uiLocale].hint}
+                  </span>
+                </div>
 
                 <div className="form-field">
                   <span className="field-label">

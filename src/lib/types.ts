@@ -45,6 +45,7 @@ export interface AppSettings {
   uiLanguage: UiLanguage;
   hotkey: string;
   toggleModeHotkey: string;
+  toggleSelectionHotkey: string;
   autoInterceptEnabled: boolean;
   selectionTranslateEnabled: boolean;
   selectionTargetLang: TargetLanguage;
@@ -180,6 +181,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   uiLanguage: "en",
   hotkey: "CommandOrControl+Alt+T",
   toggleModeHotkey: "CommandOrControl+;",
+  toggleSelectionHotkey: "CommandOrControl+Shift+E",
   autoInterceptEnabled: true,
   selectionTranslateEnabled: true,
   selectionTargetLang: "vi",
